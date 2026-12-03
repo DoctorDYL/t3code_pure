@@ -36,6 +36,7 @@ import { layerTaskFoldersWithGit } from "./workspace/TaskFolders.testkit.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as Settings from "./serverSettings.ts";
+import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -383,7 +384,9 @@ const cleanupFixture = (
     };
     let events: Stream.Stream<OrchestrationV2DomainEvent> = Stream.empty;
     const activated = yield* Deferred.make<void>();
-    const context = yield* Layer.build(StorageCleanup.layer).pipe(
+    const context = yield* Layer.build(
+      StorageCleanup.layer.pipe(Layer.provide(ProjectionMaintenance.layer)),
+    ).pipe(
       Effect.provideService(GitVcsDriver.GitVcsDriver, {
         ...git,
         execute: (input) =>
@@ -813,6 +816,52 @@ describe("checkpoint ref cleanup", () => {
         yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = 'deleted' WHERE thread_id = 'child'`;
         yield* service.runNow;
         expect(yield* listRefs()).toEqual([]);
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
+  );
+
+  it.live("erases a purged thread's records once its worktree and refs are gone", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const { service, sql, repo, worktree, command, addThread, listRefs } =
+          yield* checkpointCleanupFixture();
+        yield* addThread("purged", { deleted: true });
+        yield* addThread("unpurged", { deleted: true });
+        // What the content purge leaves behind.
+        yield* sql`UPDATE orchestration_v2_projection_threads SET title = ${ProjectionMaintenance.DELETED_THREAD_TITLE} WHERE thread_id = 'purged'`;
+        yield* sql`INSERT INTO orchestration_v2_projection_provider_sessions ${sql.insert({
+          provider_session_id: "session:purged",
+          thread_id: "purged",
+          provider: "codex",
+          status: "stopped",
+          updated_at: "2026-01-01T00:00:00Z",
+          payload_json: "{}",
+        })}`;
+
+        // The worktree is still there, so its records stay to point at it.
+        yield* service.runNow;
+        expect(yield* listRefs()).toEqual([]);
+        expect(
+          yield* sql`SELECT thread_id FROM orchestration_v2_projection_checkpoint_scopes ORDER BY 1`,
+        ).toEqual([{ thread_id: "purged" }, { thread_id: "unpurged" }]);
+
+        yield* command(repo, ["worktree", "remove", worktree]);
+        yield* service.runNow;
+        expect(
+          yield* sql`SELECT thread_id FROM orchestration_v2_projection_checkpoint_scopes ORDER BY 1`,
+        ).toEqual([{ thread_id: "unpurged" }]);
+        expect(
+          yield* sql`SELECT provider_session_id FROM orchestration_v2_projection_provider_sessions`,
+        ).toEqual([]);
+        expect(
+          yield* sql<{ readonly thread_id: string; readonly worktree_path: string | null }>`
+            SELECT thread_id, json_extract(payload_json, '$.worktreePath') AS worktree_path
+            FROM orchestration_v2_projection_threads ORDER BY 1
+          `,
+        ).toEqual([
+          { thread_id: "purged", worktree_path: null },
+          { thread_id: "unpurged", worktree_path: worktree },
+        ]);
       }).pipe(Effect.provide(Sqlite.layerMemory)),
     ),
   );

@@ -1,5 +1,5 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
   buildNewThreadLink,
@@ -11,6 +11,9 @@ import {
   withoutPromptLinkParams,
 } from "./promptLinks.ts";
 import { hostedThreadLink } from "./threadLinks.ts";
+import { setWebAppOrigin } from "./webAppOrigin.ts";
+
+beforeEach(() => setWebAppOrigin("https://t3.example.test"));
 
 describe("sanitizeLinkedPrompt", () => {
   it("removes characters a reader cannot see and counts them", () => {
@@ -95,6 +98,7 @@ describe("thread links", () => {
 describe("link round trips", () => {
   it("builds a link that parses back to the same prompt", () => {
     const link = buildNewThreadLink({
+      origin: "https://t3.example.test",
       prompt: "Swear count & rating?",
       repository: { owner: "pingdotgg", name: "t3code" },
       provider: "claudeAgent",
@@ -108,11 +112,20 @@ describe("link round trips", () => {
     );
   });
 
+  it("builds a deep link where no web app is served", () => {
+    const link = buildNewThreadLink({ prompt: "Swear count & rating?" });
+    expect(link).toBe("t3code://new?prompt=Swear+count+%26+rating%3F");
+    expect(promptLinkAppPath(link)).toBe("/new?prompt=Swear+count+%26+rating%3F");
+  });
+
   it("opens a copied thread link in the app at that thread", () => {
-    const link = hostedThreadLink({
-      environmentId: EnvironmentId.make("env-1"),
-      threadId: ThreadId.make("mcp:1"),
-    });
+    const link = hostedThreadLink(
+      {
+        environmentId: EnvironmentId.make("env-1"),
+        threadId: ThreadId.make("mcp:1"),
+      },
+      "https://t3.example.test",
+    );
     const path = promptLinkAppPath(link);
     expect(path).toBe("/env-1/mcp%3A1");
     const deepLink = promptLinkDeepLink(path!);
@@ -123,19 +136,19 @@ describe("link round trips", () => {
   it("maps app scheme and hosted links to in-app paths, and nothing else", () => {
     expect(promptLinkAppPath("t3code://new?prompt=hi")).toBe("/new?prompt=hi");
     expect(promptLinkAppPath("t3code-dev://threads/env-1/thread-1")).toBe("/env-1/thread-1");
-    expect(promptLinkAppPath("https://app.t3.codes/env-1/thread-1?prompt=go")).toBe(
+    expect(promptLinkAppPath("https://t3.example.test/env-1/thread-1?prompt=go")).toBe(
       "/env-1/thread-1?prompt=go",
     );
-    expect(promptLinkAppPath("https://app.t3.codes/threads/env-1/thread-1")).toBe(
+    expect(promptLinkAppPath("https://t3.example.test/threads/env-1/thread-1")).toBe(
       "/env-1/thread-1",
     );
-    expect(promptLinkAppPath("https://app.t3.codes/threads/env-1/thread-1?prompt=go")).toBe(
+    expect(promptLinkAppPath("https://t3.example.test/threads/env-1/thread-1?prompt=go")).toBe(
       "/env-1/thread-1?prompt=go",
     );
     // The web app's own thread route, reloaded, is no link.
-    expect(promptLinkAppPath("https://app.t3.codes/env-1/thread-1")).toBeNull();
-    expect(promptLinkAppPath("https://app.t3.codes/threads/env-1")).toBeNull();
-    expect(promptLinkAppPath("https://app.t3.codes/settings/general")).toBeNull();
+    expect(promptLinkAppPath("https://t3.example.test/env-1/thread-1")).toBeNull();
+    expect(promptLinkAppPath("https://t3.example.test/threads/env-1")).toBeNull();
+    expect(promptLinkAppPath("https://t3.example.test/settings/general")).toBeNull();
     expect(promptLinkAppPath("https://evil.test/new?prompt=hi")).toBeNull();
     expect(promptLinkAppPath("t3code://app/index.html")).toBeNull();
   });
@@ -144,8 +157,8 @@ describe("link round trips", () => {
     const canParse = URL.canParse;
     Reflect.deleteProperty(URL, "canParse");
     try {
-      expect(promptLinkAppPath("https://app.t3.codes/new?prompt=hi")).toBe("/new?prompt=hi");
-      expect(promptLinkAppPath("https://app.t3.codes/")).toBeNull();
+      expect(promptLinkAppPath("https://t3.example.test/new?prompt=hi")).toBe("/new?prompt=hi");
+      expect(promptLinkAppPath("https://t3.example.test/")).toBeNull();
       expect(promptLinkAppPath("not a url")).toBeNull();
     } finally {
       URL.canParse = canParse;

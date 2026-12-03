@@ -4,9 +4,13 @@ import UIKit
 enum T3ComposerClipboard {
   static let fragmentType = "app.t3.context-fragment"
 
+  // Web thread links name whatever host serves the deployment's web app.
+  private static let webThreadLink = #"https://[^/\s]+/threads/"#
+
   // Pasted thread links become chips in JS; packages/shared/src/threadLinks.ts parses them.
   static func hasThreadLink(_ text: String) -> Bool {
-    text.contains("t3-thread://v2/") || text.contains("https://app.t3.codes/threads/")
+    text.contains("t3-thread://v2/")
+      || text.range(of: webThreadLink, options: .regularExpression) != nil
   }
 
   static func write(text: String, fragment: String) {

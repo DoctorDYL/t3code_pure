@@ -12,7 +12,9 @@ import { Button } from "../ui/button";
 // Above this, one slot per tunnel is too thin to read, so the bar fills instead.
 const MAX_SEGMENTS = 10;
 
-export const T3CHAT_SUBSCRIPTION_URL = "https://t3.chat/settings/subscription";
+// Where a T3 Chat plan is upgraded; only a deployment with a T3 Chat names one.
+export const T3CHAT_SUBSCRIPTION_URL: string | undefined =
+  import.meta.env.VITE_T3CHAT_URL?.trim() || undefined;
 
 /** Components pass `useMessages()` so the copy follows a language switch. */
 export function tunnelUpgradeCopy(
@@ -102,23 +104,26 @@ export function TunnelLimitAlert({
   readonly onManageTunnels: (() => void) | null;
 }) {
   const gt = useGT();
+  const manage = onManageTunnels ? (
+    <Button size="sm" variant="outline" onClick={onManageTunnels}>
+      <T>Manage tunnels</T>
+    </Button>
+  ) : null;
   const action =
     upgrade === "link" && onLinkT3Chat ? (
       <Button size="sm" onClick={onLinkT3Chat}>
         <T>Link T3 Chat</T>
       </Button>
-    ) : upgrade === "pro" || upgrade === "premier" ? (
+    ) : (upgrade === "pro" || upgrade === "premier") && T3CHAT_SUBSCRIPTION_URL !== undefined ? (
       <Button
         size="sm"
         render={<a href={T3CHAT_SUBSCRIPTION_URL} target="_blank" rel="noopener noreferrer" />}
       >
         <T>Upgrade on T3 Chat</T>
       </Button>
-    ) : onManageTunnels ? (
-      <Button size="sm" variant="outline" onClick={onManageTunnels}>
-        <T>Manage tunnels</T>
-      </Button>
-    ) : null;
+    ) : (
+      manage
+    );
   return (
     <Alert variant="warning">
       <TriangleAlertIcon />

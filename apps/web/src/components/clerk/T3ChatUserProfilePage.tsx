@@ -22,7 +22,11 @@ function planLabel(link: RelayT3ChatLink): ReactNode {
         </T>
       );
     case "pro":
-      return (
+      return T3CHAT_SUBSCRIPTION_URL === undefined ? (
+        <T>
+          Pro · up to <Var>{T3CHAT_PLAN_TUNNEL_LIMITS.pro}</Var> tunnels.
+        </T>
+      ) : (
         <T>
           Pro · up to <Var>{T3CHAT_PLAN_TUNNEL_LIMITS.pro}</Var> tunnels.{" "}
           <a
@@ -37,7 +41,7 @@ function planLabel(link: RelayT3ChatLink): ReactNode {
         </T>
       );
     case "free":
-      return (
+      return T3CHAT_SUBSCRIPTION_URL === undefined ? null : (
         <T>
           <a
             className="underline"

@@ -10,6 +10,7 @@ import {
   collectComposerContextReferences,
   formatComposerContextReference,
 } from "@t3tools/shared/composerContextReferences";
+import { setWebAppOrigin } from "@t3tools/shared/webAppOrigin";
 
 const mocks = vi.hoisted(() => ({
   execute: vi.fn(),
@@ -139,6 +140,8 @@ const mixedClipboard = {
 };
 
 beforeEach(() => {
+  // The build names the web app whose thread links the app reads back.
+  setWebAppOrigin("https://app.example.test");
   vi.clearAllMocks();
   mocks.sequence = 0;
   mocks.local.mockReturnValue(undefined);
@@ -353,7 +356,7 @@ describe("mobile context clipboard imports", () => {
 
   it("pastes a thread link as a chip only where the destination's agent reads its machine", async () => {
     const text = [
-      "https://app.t3.codes/threads/destination/local-thread",
+      "https://app.example.test/threads/destination/local-thread",
       "<t3-thread://v2/source/foreign-thread>",
     ].join(" ");
     const result = await importComposerContextClipboard(

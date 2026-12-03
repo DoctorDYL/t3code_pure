@@ -44,6 +44,14 @@ export interface ProjectionMaintenanceV2Shape {
   readonly purgeDeletedThread: (
     threadId: ThreadId,
   ) => Effect.Effect<number, ProjectionMaintenanceError>;
+  /**
+   * Removes what a deleted thread still had once storage cleanup is through with it: the records
+   * that described its work and the pointers to that work. Another thread's copy of anything they
+   * shared stays, as does the tombstone replay needs.
+   */
+  readonly eraseReleasedThread: (
+    threadId: ThreadId,
+  ) => Effect.Effect<void, ProjectionMaintenanceError>;
 }
 
 export class ProjectionMaintenanceV2 extends Context.Service<
@@ -78,6 +86,14 @@ export const DELETED_THREAD_CONTENT_TABLES = [
   "mcp_app_model_context",
   // A legacy thread's transcript source; deleting it means the importer has nothing to restore.
   "projection_thread_messages",
+] as const;
+
+// What versions before v2 still keep for a thread. Its transcript source is above; nothing reads
+// these of a thread that is deleted, so its session error and pull request links go with it.
+export const DELETED_THREAD_LEGACY_TABLES = [
+  "projection_thread_pull_requests",
+  "projection_thread_sessions",
+  "projection_threads",
 ] as const;
 
 type MetadataRow = {
@@ -389,6 +405,10 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                   (table) =>
                     sql`EXISTS (SELECT 1 FROM ${sql(table)} WHERE thread_id = thread.thread_id)`,
                 ),
+                ...DELETED_THREAD_LEGACY_TABLES.map(
+                  (table) =>
+                    sql`EXISTS (SELECT 1 FROM ${sql(table)} WHERE thread_id = thread.thread_id)`,
+                ),
               ])
         }
     `.pipe(NodeSqliteClient.readOnly);
@@ -444,7 +464,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
               event_type = 'run.updated' AND json_extract(payload_json, '$.status') = 'running'
             )
         `;
-        for (const table of DELETED_THREAD_CONTENT_TABLES) {
+        for (const table of [...DELETED_THREAD_CONTENT_TABLES, ...DELETED_THREAD_LEGACY_TABLES]) {
           yield* drain(sql`
             DELETE FROM ${sql(table)}
             WHERE rowid IN (
@@ -502,9 +522,6 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
         `;
         // Last, because the new title is what marks the purge as done.
         yield* sql`
-          UPDATE projection_threads SET title = ${DELETED_THREAD_TITLE} WHERE thread_id = ${threadId}
-        `;
-        yield* sql`
           UPDATE orchestration_v2_projection_threads
           SET title = ${DELETED_THREAD_TITLE}, payload_json = ${tombstone}
           WHERE thread_id = ${threadId}
@@ -520,6 +537,121 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           (cause) => new ProjectionMaintenanceError({ operation: "purge deleted thread", cause }),
         ),
       );
+
+    // The tombstone keeps what replay and the lists read. The paths, branch, fork chain and links
+    // only described work that is gone, and so do the optional states of a live thread.
+    const releasedPayload = sql`
+      json_remove(
+        json_set(payload_json,
+          '$.activeProviderThreadId', NULL,
+          '$.worktreePath', NULL,
+          '$.branch', NULL,
+          '$.forkedFrom', NULL,
+          '$.pullRequests', json('[]'),
+          '$.issues', json('[]')
+        ),
+        '$.linkedPullRequest', '$.branchPullRequest', '$.delegatedFrom', '$.workflowRun',
+        '$.limitRecovery', '$.guestShare', '$.tags', '$.opens', '$.rollbackFailure',
+        '$.rollbackUnrestored', '$.titleRegeneration', '$.lastTitleRegeneration',
+        '$.snoozedUntil', '$.snoozedAt', '$.lastSnoozeWakeAt'
+      )
+    `;
+    const eraseReleasedThread = Effect.fn("ProjectionMaintenance.eraseReleasedThread")(
+      function* (threadId: ThreadId) {
+        // A fork or handoff in another thread chains into these, so only its own rows go.
+        yield* sql`
+          DELETE FROM orchestration_v2_projection_checkpoints
+          WHERE thread_id = ${threadId}
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_checkpoints AS other
+              WHERE other.parent_checkpoint_id = checkpoint_id AND other.thread_id <> ${threadId}
+            )
+        `;
+        yield* sql`
+          DELETE FROM orchestration_v2_projection_checkpoint_scopes
+          WHERE thread_id = ${threadId}
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_checkpoints
+              WHERE scope_id = orchestration_v2_projection_checkpoint_scopes.scope_id
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_checkpoint_scopes AS other
+              WHERE other.parent_scope_id = scope_id AND other.thread_id <> ${threadId}
+            )
+            AND NOT EXISTS (SELECT 1 FROM orchestration_v2_projection_nodes WHERE checkpoint_scope_id = scope_id)
+        `;
+        yield* sql`DELETE FROM orchestration_v2_projection_provider_turns WHERE thread_id = ${threadId}`;
+        yield* sql`DELETE FROM orchestration_v2_projection_run_attempts WHERE thread_id = ${threadId}`;
+        // Sessions outlive their thread wherever another thread went on using them.
+        yield* sql`
+          DELETE FROM orchestration_v2_projection_provider_threads
+          WHERE thread_id = ${threadId}
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_provider_turns
+              WHERE provider_thread_id = orchestration_v2_projection_provider_threads.provider_thread_id
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_nodes
+              WHERE provider_thread_id = orchestration_v2_projection_provider_threads.provider_thread_id
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_threads
+              WHERE active_provider_thread_id = orchestration_v2_projection_provider_threads.provider_thread_id
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_context_handoffs
+              WHERE to_provider_thread_id = orchestration_v2_projection_provider_threads.provider_thread_id
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_checkpoint_scopes
+              WHERE provider_thread_id = orchestration_v2_projection_provider_threads.provider_thread_id
+            )
+        `;
+        yield* sql`
+          DELETE FROM orchestration_v2_projection_provider_sessions
+          WHERE thread_id = ${threadId}
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_provider_threads
+              WHERE provider_session_id = orchestration_v2_projection_provider_sessions.provider_session_id
+            )
+        `;
+        yield* sql`
+          DELETE FROM orchestration_v2_projection_context_transfers
+          WHERE (source_thread_id = ${threadId}
+            AND EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_threads AS other
+              WHERE other.thread_id = orchestration_v2_projection_context_transfers.target_thread_id
+                AND other.deleted_at IS NOT NULL
+            ))
+            OR (target_thread_id = ${threadId}
+              AND EXISTS (
+                SELECT 1 FROM orchestration_v2_projection_threads AS other
+                WHERE other.thread_id = orchestration_v2_projection_context_transfers.source_thread_id
+                  AND other.deleted_at IS NOT NULL
+              ))
+        `;
+        yield* sql`DELETE FROM orchestration_v2_effect_outbox WHERE thread_id = ${threadId}`;
+        yield* sql`DELETE FROM orchestration_v2_projection_thread_item_counts WHERE thread_id = ${threadId}`;
+        yield* sql`DELETE FROM orchestration_v2_projection_turn_item_counts WHERE thread_id = ${threadId}`;
+        yield* sql`DELETE FROM provider_session_runtime WHERE thread_id = ${threadId}`;
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET active_provider_thread_id = NULL, payload_json = ${releasedPayload}
+          WHERE thread_id = ${threadId} AND deleted_at IS NOT NULL
+        `;
+        yield* sql`
+          UPDATE orchestration_events
+          SET payload_json = ${releasedPayload}
+          WHERE application_event_version = 2
+            AND aggregate_kind = 'thread'
+            AND stream_id = ${threadId}
+            AND event_type IN ('thread.created', 'thread.deleted')
+        `;
+      },
+      Effect.mapError(
+        (cause) => new ProjectionMaintenanceError({ operation: "erase released thread", cause }),
+      ),
+    );
 
     // A pass prunes through the mark the previous pass left once that mark is a day old, so
     // at least RETAINED_EVENT_HISTORY of events always remains. Receipts stay for idempotency.
@@ -588,6 +720,10 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
       ),
     );
 
-    return ProjectionMaintenanceV2.of({ pruneEventStore, purgeDeletedThread });
+    return ProjectionMaintenanceV2.of({
+      pruneEventStore,
+      purgeDeletedThread,
+      eraseReleasedThread,
+    });
   }),
 );

@@ -32,6 +32,7 @@ import {
 } from "@t3tools/contracts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks";
+import { setWebAppOrigin } from "@t3tools/shared/webAppOrigin";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -5359,12 +5360,15 @@ describe("OrchestratorMcpService thread lookup", () => {
       const delegated = liveThreadShell(ThreadId.make("thread:delegated-task:command%3Amcp%3Aabc"));
       const ref = { environmentId: client.environmentId, threadId: delegated.id };
       const sent = yield* Ref.make(0);
+      // A deployment that serves a web app reads its thread links too.
+      setWebAppOrigin("https://app.example.test");
+      yield* Effect.addFinalizer(() => Effect.sync(() => setWebAppOrigin(null)));
       yield* Effect.gen(function* () {
         const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
         for (const link of [
           `t3-thread://v2/${ref.environmentId}/${ref.threadId}`,
           formatThreadLink(ref, "Delegated task"),
-          hostedThreadLink(ref),
+          hostedThreadLink(ref, "https://app.example.test"),
         ]) {
           const read = yield* mcp
             .readThread(client, { threadId: ThreadId.make(link) })

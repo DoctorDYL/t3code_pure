@@ -5,7 +5,6 @@ import {
   type ServerConfigStreamEvent,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
-import { RelayClientTracer } from "@t3tools/shared/relayTracing";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1879,11 +1878,11 @@ describe("EnvironmentSupervisor", () => {
 
   it.effect("releases and reconnects a relay session when credentials change", () =>
     Effect.gen(function* () {
-      const relaySpans: Array<Tracer.NativeSpan> = [];
-      const relayTracer = Tracer.make({
+      const attemptSpans: Array<Tracer.NativeSpan> = [];
+      const attemptTracer = Tracer.make({
         span(options) {
           const span = new Tracer.NativeSpan(options);
-          relaySpans.push(span);
+          attemptSpans.push(span);
           return span;
         },
       });
@@ -1894,7 +1893,7 @@ describe("EnvironmentSupervisor", () => {
         initiallyDesired: true,
       }).pipe(
         Effect.provide(harness.dependencies),
-        Effect.provideService(RelayClientTracer, Option.some(relayTracer)),
+        Effect.provideService(Tracer.Tracer, attemptTracer),
       );
 
       yield* awaitState(supervisor.state, (state) => state.phase === "connected");
@@ -1906,7 +1905,7 @@ describe("EnvironmentSupervisor", () => {
 
       expect(yield* Ref.get(harness.sessionCount)).toBe(2);
       expect(yield* Ref.get(harness.releaseCount)).toBe(1);
-      const attempts = relaySpans.filter((span) => span.name === "relay.connection.attempt");
+      const attempts = attemptSpans.filter((span) => span.name === "relay.connection.attempt");
       expect(attempts).toHaveLength(2);
       for (const span of attempts) {
         expect(span.attributes.get("environment.id")).toBe(RELAY_TARGET.environmentId);

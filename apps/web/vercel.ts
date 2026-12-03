@@ -1,9 +1,11 @@
 import { matchers, routes, type Transform, type VercelConfig } from "@vercel/config/v1";
 
-const ROUTER_HOST = "app.t3.codes";
+// The hosted web app's own addresses: a router host and the channel builds behind it. A
+// deployment that names none of them serves one build on its own domain.
+const ROUTER_HOST = process.env.T3CODE_WEB_ROUTER_HOST?.trim();
+const LATEST_ORIGIN = process.env.T3CODE_WEB_LATEST_ORIGIN?.trim();
+const NIGHTLY_ORIGIN = process.env.T3CODE_WEB_NIGHTLY_ORIGIN?.trim();
 const HOSTED_WEB_CHANNEL_COOKIE = "t3code_web_channel";
-const LATEST_ORIGIN = "https://latest.app.t3.codes";
-const NIGHTLY_ORIGIN = "https://nightly.app.t3.codes";
 const CLEAN_CHANNEL_QUERY_TRANSFORMS = [
   {
     type: "request.query",
@@ -11,6 +13,19 @@ const CLEAN_CHANNEL_QUERY_TRANSFORMS = [
     target: { key: "channel" },
   },
 ] satisfies Transform[];
+
+// The router sends each browser to the build its channel cookie selects.
+const routerRoutes: NonNullable<VercelConfig["routes"]> =
+  ROUTER_HOST && LATEST_ORIGIN && NIGHTLY_ORIGIN
+    ? [
+        {
+          src: "/(.*)",
+          has: [matchers.host(ROUTER_HOST), matchers.cookie(HOSTED_WEB_CHANNEL_COOKIE, "nightly")],
+          dest: `${NIGHTLY_ORIGIN}/$1`,
+        },
+        { src: "/(.*)", has: [matchers.host(ROUTER_HOST)], dest: `${LATEST_ORIGIN}/$1` },
+      ]
+    : [];
 
 function channelCookie(channel: "latest" | "nightly"): string {
   return [
@@ -51,16 +66,7 @@ export const config: VercelConfig = {
       },
       status: 302,
     },
-    {
-      src: "/(.*)",
-      has: [matchers.host(ROUTER_HOST), matchers.cookie(HOSTED_WEB_CHANNEL_COOKIE, "nightly")],
-      dest: `${NIGHTLY_ORIGIN}/$1`,
-    },
-    {
-      src: "/(.*)",
-      has: [matchers.host(ROUTER_HOST)],
-      dest: `${LATEST_ORIGIN}/$1`,
-    },
+    ...routerRoutes,
   ],
   rewrites: [
     // Apple fetches it without an extension; the .json file is served as application/json.

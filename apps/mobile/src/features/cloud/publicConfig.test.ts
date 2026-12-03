@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { resolveCloudPublicConfig } from "./publicConfig";
+import { resolveCloudPublicConfig, resolveHostedAppUrl } from "./publicConfig";
 
 vi.mock("expo-constants", () => ({
   default: {
@@ -25,11 +25,16 @@ describe("resolveCloudPublicConfig", () => {
       relay: {
         url: null,
       },
-      observability: {
-        tracesUrl: null,
-        tracesDataset: null,
-        tracesToken: null,
-      },
     });
+  });
+
+  it("names the web app only as an absolute http(s) origin", () => {
+    expect(resolveHostedAppUrl({ hostedAppUrl: "https://app.example.test/" })).toBe(
+      "https://app.example.test",
+    );
+    for (const hostedAppUrl of ["app.example.test", "javascript:alert(1)", "https://"]) {
+      expect(resolveHostedAppUrl({ hostedAppUrl })).toBeNull();
+    }
+    expect(resolveHostedAppUrl({})).toBeNull();
   });
 });

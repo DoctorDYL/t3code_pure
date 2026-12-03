@@ -160,7 +160,7 @@ function T3ConnectTunnelUsage() {
                 <InlineButton disabled={t3Chat.pending !== null} onClick={() => void t3Chat.link()}>
                   {t3Chat.pending === "link" ? gt("Opening…") : gt("Link T3 Chat")}
                 </InlineButton>
-              ) : (
+              ) : T3CHAT_SUBSCRIPTION_URL === undefined ? null : (
                 <a
                   className="underline"
                   href={T3CHAT_SUBSCRIPTION_URL}

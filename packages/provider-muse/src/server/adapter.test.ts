@@ -415,12 +415,11 @@ describe("MuseAdapterV2", () => {
           },
         });
         yield* sessions.clear(THREAD_ID);
-        yield* harness.runtime.startTurn({
-          ...(yield* turnInput(harness.providerThread, 1, harness.policy)),
-          agentFeedback: "auto",
-        });
+        yield* harness.runtime.startTurn(
+          yield* turnInput(harness.providerThread, 1, harness.policy),
+        );
         const turn = yield* fake.takeCall("turn/start");
-        assert.match(JSON.stringify(turn.params.input), /t3_feedback/);
+        assert.notMatch(JSON.stringify(turn.params.input), /t3_feedback/);
       }
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );

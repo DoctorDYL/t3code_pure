@@ -6,6 +6,7 @@ import {
   OrchestrationV2AppThreadJson,
   OrchestrationV2ProviderSessionJson,
   StorageCleanupReportEntry,
+  ThreadId,
 } from "@t3tools/contracts";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Schema from "effect/Schema";
@@ -18,7 +19,6 @@ import type {
   TerminalSummary,
   WorktreeCleanupRules,
   StorageCleanupReport,
-  ThreadId,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
@@ -48,6 +48,7 @@ import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import { scratchFolderRoot } from "./project/ManagedProjectFolders.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
+import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
 import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
@@ -331,6 +332,7 @@ const make = Effect.gen(function* () {
   const projectStore = yield* ProjectStore.ProjectStoreV2;
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
+  const projectionMaintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const sql = yield* SqlClient.SqlClient;
   const git = yield* GitVcsDriver.GitVcsDriver;
@@ -2012,6 +2014,7 @@ const make = Effect.gen(function* () {
       workspaceRoot: string | null;
       scopeId: string | null;
       cwd: string | null;
+      purged: number;
     }>`
       WITH RECURSIVE retained_checkpoint_threads(thread_id) AS (
         SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL
@@ -2024,7 +2027,8 @@ const make = Effect.gen(function* () {
       SELECT t.thread_id AS "threadId",
         json_extract(t.payload_json, '$.worktreePath') AS "worktreePath",
         p.workspace_root AS "workspaceRoot", s.scope_id AS "scopeId",
-        json_extract(s.payload_json, '$.cwd') AS cwd
+        json_extract(s.payload_json, '$.cwd') AS cwd,
+        t.title = ${ProjectionMaintenance.DELETED_THREAD_TITLE} AS purged
       FROM orchestration_v2_projection_threads t
       LEFT JOIN projection_projects p ON p.project_id = t.project_id
       LEFT JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id = t.thread_id
@@ -2036,6 +2040,15 @@ const make = Effect.gen(function* () {
         )
     `.pipe(NodeSqliteClient.readOnly);
     const targets = new Map<string, Set<string>>();
+    // One entry per thread, however many scopes it had.
+    const deleted = new Map<
+      string,
+      {
+        readonly worktreePath: string | null;
+        readonly folders: Set<string>;
+        readonly purged: boolean;
+      }
+    >();
     for (const row of rows) {
       // Derive ownership from tombstones, never from absence in this database:
       // another T3 home can own refs in the same Git repository.
@@ -2049,26 +2062,38 @@ const make = Effect.gen(function* () {
         );
       }
       // A worktree may already be gone; its refs live in the shared repository.
+      const folders = deleted.get(row.threadId)?.folders ?? new Set<string>();
       for (const cwd of [row.cwd, row.worktreePath, row.workspaceRoot]) {
         if (cwd === null) continue;
         const key = path.resolve(cwd);
         const owned = targets.get(key) ?? new Set<string>();
         for (const prefix of prefixes) owned.add(prefix);
         targets.set(key, owned);
+        folders.add(key);
       }
+      deleted.set(row.threadId, {
+        worktreePath: row.worktreePath,
+        folders,
+        purged: row.purged === 1,
+      });
     }
     const repositories = new Map<string, { cwd: string; prefixes: Set<string> }>();
+    // Folders that hold no repository, and repositories whose refs could not be removed.
+    const withoutRepository = new Set<string>();
+    const unresolved = new Set<string>();
+    const repositoryOf = new Map<string, string>();
     for (const [cwd, prefixes] of targets) {
       yield* Effect.gen(function* () {
-        if (!(yield* fs.exists(cwd))) return;
+        if (!(yield* fs.exists(cwd))) return withoutRepository.add(cwd);
         const result = yield* git.execute({
           operation: "StorageCleanup.checkpointRepository",
           cwd,
           args: ["rev-parse", "--path-format=absolute", "--git-common-dir"],
           allowNonZeroExit: true,
         });
-        if (result.exitCode !== 0) return;
+        if (result.exitCode !== 0) return withoutRepository.add(cwd);
         const commonDir = yield* fs.realPath(result.stdout.trim());
+        repositoryOf.set(cwd, commonDir);
         const repository = repositories.get(commonDir) ?? { cwd, prefixes: new Set<string>() };
         for (const prefix of prefixes) repository.prefixes.add(prefix);
         repositories.set(commonDir, repository);
@@ -2109,8 +2134,44 @@ const make = Effect.gen(function* () {
         });
         yield* Effect.logInfo("storage cleanup removed checkpoint refs", { refCount: refs.length });
       }).pipe(
-        Effect.catch((cause) => Effect.logWarning("checkpoint ref cleanup failed", { cause })),
+        Effect.catch((cause) =>
+          Effect.gen(function* () {
+            unresolved.add(commonDir);
+            yield* Effect.logWarning("checkpoint ref cleanup failed", { cause });
+          }),
+        ),
       );
+    }
+    // With no worktree and no refs left, the records that pointed at a deleted thread's work
+    // have nothing left to describe.
+    for (const [threadId, thread] of deleted) {
+      if (!thread.purged) continue;
+      // A stored path under a regular file cannot exist, but access() fails with ENOTDIR.
+      const worktreeExists =
+        thread.worktreePath !== null &&
+        (yield* fs.exists(thread.worktreePath).pipe(
+          Effect.catchIf(
+            (error) =>
+              error.cause instanceof Error &&
+              "code" in error.cause &&
+              error.cause.code === "ENOTDIR",
+            () => Effect.succeed(false),
+          ),
+        ));
+      if (worktreeExists) continue;
+      const released = [...thread.folders].every((folder) => {
+        if (withoutRepository.has(folder)) return true;
+        const commonDir = repositoryOf.get(folder);
+        return commonDir !== undefined && !unresolved.has(commonDir);
+      });
+      if (!released) continue;
+      yield* projectionMaintenance
+        .eraseReleasedThread(ThreadId.make(threadId))
+        .pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("could not erase a deleted thread's records", { cause }),
+          ),
+        );
     }
   });
   // Only deleted threads' worktrees wait on session stops: any stop while one waits, or a stop inside one kept for another reason.

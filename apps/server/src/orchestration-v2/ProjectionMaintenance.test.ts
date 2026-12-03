@@ -3,6 +3,7 @@ import {
   EventId,
   MessageId,
   NodeId,
+  OrchestrationV2AppThreadJson,
   PlanId,
   type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
@@ -19,6 +20,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -660,4 +662,238 @@ it.effect("an interrupted purge leaves a stream that still decodes", () =>
     const stream = yield* eventStore.read({ threadId: thread.id }).pipe(Stream.runCollect);
     assert.equal(Array.from(stream).at(-1)?.event.type, "thread.deleted");
   }).pipe(Effect.provide(layerTest)),
+);
+
+const decodeTombstone = Schema.decodeEffect(Schema.fromJsonString(OrchestrationV2AppThreadJson));
+
+// What versions before v2 still keep for a thread: one row per table, with only what each requires.
+const writeLegacyRows = (threadId: ThreadId) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    Effect.all(
+      [
+        sql`INSERT INTO projection_threads (thread_id, project_id, title, created_at, updated_at)
+          VALUES (${threadId}, 'project:legacy', 'Legacy title', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`,
+        sql`INSERT INTO projection_thread_sessions (thread_id, status, last_error, updated_at)
+          VALUES (${threadId}, 'stopped', 'legacy error', '2026-01-01T00:00:00.000Z')`,
+        sql`INSERT INTO projection_thread_pull_requests (thread_id, host, repository, number, url, source, linked_at)
+          VALUES (${threadId}, 'github.com', 'owner/repo', 1, 'https://github.com/owner/repo/pull/1', 'manual', '2026-01-01T00:00:00.000Z')`,
+      ],
+      { concurrency: "unbounded" },
+    ).pipe(Effect.asVoid),
+  );
+
+const legacyRowCount = (threadId: ThreadId) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    Effect.forEach(ProjectionMaintenance.DELETED_THREAD_LEGACY_TABLES, (table) =>
+      sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count FROM ${sql(table)} WHERE thread_id = ${threadId}
+      `.pipe(Effect.map((rows) => rows[0]?.count ?? 0)),
+    ),
+  ).pipe(Effect.map((counts) => counts.reduce((sum, count) => sum + count, 0)));
+
+it.effect("a purge removes what versions before v2 still keep of a thread", () =>
+  Effect.gen(function* () {
+    const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+    const now = yield* DateTime.now;
+    const deleted = makeThread(ThreadId.make("thread:purge-legacy"), now);
+    const live = makeThread(ThreadId.make("thread:purge-legacy-live"), now);
+    yield* writeThread(deleted, now);
+    yield* writeThread(live, now);
+    yield* writeLegacyRows(deleted.id);
+    yield* writeLegacyRows(live.id);
+
+    yield* deleteThread(deleted, now);
+    assert.isAbove(yield* maintenance.purgeDeletedThread(deleted.id), 0);
+    assert.equal(yield* legacyRowCount(deleted.id), 0);
+    assert.isAbove(yield* legacyRowCount(live.id), 0);
+
+    // A thread purged before this removal existed is caught by the next maintenance pass.
+    yield* writeLegacyRows(deleted.id);
+    assert.isAbove((yield* maintenance.pruneEventStore()).purgedRowCount, 0);
+    assert.equal(yield* legacyRowCount(deleted.id), 0);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
+  "erasing a released thread removes its working records and keeps what another thread shares",
+  () =>
+    Effect.gen(function* () {
+      const maintenance = yield* ProjectionMaintenance.ProjectionMaintenanceV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const now = yield* DateTime.now;
+      const source = makeThread(ThreadId.make("thread:erase-source"), now);
+      const deleted: OrchestrationV2AppThread = {
+        ...makeThread(ThreadId.make("thread:erase-deleted"), now),
+        branch: "t3/erase-deleted",
+        worktreePath: "/worktrees/erase-deleted",
+        forkedFrom: { type: "run", threadId: source.id, runId: RunId.make("run:erase-source") },
+      };
+      const live = makeThread(ThreadId.make("thread:erase-live"), now);
+      yield* writeThread(source, now);
+      yield* writeThread(deleted, now);
+      yield* writeThread(live, now);
+      yield* deleteThread(source, now);
+      yield* deleteThread(deleted, now);
+      yield* maintenance.purgeDeletedThread(source.id);
+      yield* maintenance.purgeDeletedThread(deleted.id);
+
+      const sql = yield* SqlClient.SqlClient;
+      const at = "2026-01-01T00:00:00.000Z";
+      // The live thread went on using the session the deleted one started.
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_sessions ${sql.insert({
+        provider_session_id: "session:erase",
+        thread_id: deleted.id,
+        provider: "codex",
+        status: "stopped",
+        updated_at: at,
+        payload_json: "{}",
+      })}`;
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_threads ${sql.insert({
+        provider_thread_id: "provider-thread:erase-deleted",
+        thread_id: deleted.id,
+        provider: "codex",
+        provider_session_id: "session:erase",
+        status: "stopped",
+        updated_at: at,
+        payload_json: "{}",
+      })}`;
+      // The live thread loads with this row, so it carries a whole record.
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_threads ${sql.insert({
+        provider_thread_id: "provider-thread:erase-live",
+        thread_id: live.id,
+        provider: "codex",
+        provider_session_id: "session:erase",
+        status: "idle",
+        updated_at: at,
+        payload_json: JSON.stringify({
+          id: "provider-thread:erase-live",
+          driver: "codex",
+          providerInstanceId: "codex",
+          providerSessionId: "session:erase",
+          appThreadId: live.id,
+          ownerNodeId: null,
+          nativeThreadRef: null,
+          nativeConversationHeadRef: null,
+          status: "idle",
+          firstRunOrdinal: null,
+          lastRunOrdinal: null,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: at,
+          updatedAt: at,
+        }),
+      })}`;
+      yield* sql`INSERT INTO orchestration_v2_projection_provider_turns ${sql.insert({
+        provider_turn_id: "provider-turn:erase",
+        thread_id: deleted.id,
+        provider_thread_id: "provider-thread:erase-deleted",
+        node_id: "node:erase",
+        ordinal: 1,
+        status: "completed",
+        payload_json: "{}",
+      })}`;
+      yield* sql`INSERT INTO orchestration_v2_projection_run_attempts ${sql.insert({
+        attempt_id: "attempt:erase",
+        thread_id: deleted.id,
+        run_id: "run:erase-deleted",
+        attempt_ordinal: 1,
+        root_node_id: "node:erase",
+        provider: "codex",
+        provider_thread_id: "provider-thread:erase-deleted",
+        status: "completed",
+        payload_json: "{}",
+      })}`;
+      yield* sql`INSERT INTO orchestration_v2_projection_checkpoint_scopes ${sql.insert({
+        scope_id: "scope:erase",
+        thread_id: deleted.id,
+        node_id: "node:erase",
+        kind: "root_run",
+        ordinal_within_parent: 0,
+        advances_app_run_count: 1,
+        created_at: at,
+        payload_json: "{}",
+      })}`;
+      yield* sql`INSERT INTO orchestration_v2_projection_checkpoints ${sql.insert({
+        checkpoint_id: "checkpoint:erase",
+        thread_id: deleted.id,
+        scope_id: "scope:erase",
+        node_id: "node:erase",
+        ordinal_within_scope: 0,
+        status: "captured",
+        captured_at: at,
+        payload_json: "{}",
+      })}`;
+      yield* sql`INSERT INTO orchestration_v2_projection_context_transfers ${sql.insert({
+        context_transfer_id: "transfer:erase",
+        source_thread_id: source.id,
+        target_thread_id: deleted.id,
+        type: "merge_back",
+        status: "consumed",
+        updated_at: at,
+        payload_json: "{}",
+      })}`;
+      yield* sql`INSERT INTO orchestration_v2_effect_outbox ${sql.insert({
+        effect_id: "effect:erase",
+        command_id: "command:erase",
+        thread_id: deleted.id,
+        effect_type: "terminal.cleanup",
+        payload_json: "{}",
+        status: "failed",
+        available_at: at,
+        created_at: at,
+        updated_at: at,
+      })}`;
+
+      const liveProjection = yield* projections.getThreadProjection(live.id);
+      yield* maintenance.eraseReleasedThread(deleted.id);
+
+      const ids = (table: string, column: string) =>
+        sql<{ readonly id: string }>`
+        SELECT ${sql(column)} AS id FROM ${sql(table)} ORDER BY 1
+      `.pipe(Effect.map((rows) => rows.map((row) => row.id)));
+      assert.deepEqual(
+        yield* ids("orchestration_v2_projection_provider_turns", "provider_turn_id"),
+        [],
+      );
+      assert.deepEqual(yield* ids("orchestration_v2_projection_run_attempts", "attempt_id"), []);
+      assert.deepEqual(
+        yield* ids("orchestration_v2_projection_provider_threads", "provider_thread_id"),
+        ["provider-thread:erase-live"],
+      );
+      assert.deepEqual(
+        yield* ids("orchestration_v2_projection_provider_sessions", "provider_session_id"),
+        ["session:erase"],
+      );
+      assert.deepEqual(yield* ids("orchestration_v2_projection_checkpoints", "checkpoint_id"), []);
+      assert.deepEqual(yield* ids("orchestration_v2_projection_checkpoint_scopes", "scope_id"), []);
+      assert.deepEqual(
+        yield* ids("orchestration_v2_projection_context_transfers", "context_transfer_id"),
+        [],
+      );
+      assert.deepEqual(yield* ids("orchestration_v2_effect_outbox", "effect_id"), []);
+
+      const tombstone = yield* sql<{ readonly payload_json: string }>`
+      SELECT payload_json FROM orchestration_v2_projection_threads WHERE thread_id = ${deleted.id}
+    `;
+      const shell = yield* decodeTombstone(tombstone[0]!.payload_json);
+      assert.equal(shell.title, ProjectionMaintenance.DELETED_THREAD_TITLE);
+      assert.isNull(shell.worktreePath);
+      assert.isNull(shell.branch);
+      assert.isNull(shell.forkedFrom);
+      assert.deepEqual(shell.pullRequests, []);
+      const created = yield* sql<{ readonly worktree_path: string | null }>`
+      SELECT json_extract(payload_json, '$.worktreePath') AS worktree_path
+      FROM orchestration_events
+      WHERE stream_id = ${deleted.id} AND event_type = 'thread.created'
+    `;
+      assert.isNull(created[0]?.worktree_path ?? null);
+      const stream = yield* EventStore.EventStoreV2.pipe(
+        Effect.flatMap((store) => store.read({ threadId: deleted.id }).pipe(Stream.runCollect)),
+      );
+      assert.deepEqual(
+        Array.from(stream, (stored) => stored.event.type),
+        ["thread.created", "thread.deleted"],
+      );
+      assert.deepEqual(yield* projections.getThreadProjection(live.id), liveProjection);
+    }).pipe(Effect.provide(layerTest)),
 );

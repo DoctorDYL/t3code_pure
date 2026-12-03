@@ -214,6 +214,8 @@ try {
     allowExtension: workerData.allowExtension,
   });
   next.exec("PRAGMA busy_timeout = 5000;");
+  // A deleted row is overwritten where it lay, so nothing deleted stays readable in the file.
+  if (!workerData.readOnly) next.exec("PRAGMA secure_delete = ON;");
   // Reads the header, so a file that is not a database fails here rather than on first use.
   const mode = String(next.prepare("PRAGMA journal_mode").get().journal_mode).toLowerCase();
   // Without WAL a reader's shared lock blocks the writer's commits, so refuse.
@@ -670,6 +672,11 @@ const makeReader = Effect.fnUntraced(function* (filename: string, pool: { unavai
 // write would wait for that sync, so a second connection checkpoints beside the writes.
 const CHECKPOINT_FRAMES = 1000;
 const CHECKPOINT_IDLE_MS = 100;
+// Emptying the WAL waits for every reader to leave it and holds writers meanwhile, so it waits
+// briefly and tries again a few times; a write that comes sooner starts the count over.
+const CHECKPOINT_TRUNCATE_WAIT_MS = 50;
+const CHECKPOINT_TRUNCATE_RETRY_MS = 2000;
+const CHECKPOINT_TRUNCATE_ATTEMPTS = 10;
 // If checkpoints fall behind constant writes, the writer checkpoints itself, delaying writes only.
 const WRITER_BACKSTOP_FRAMES = 10_000;
 
@@ -679,7 +686,9 @@ const { DatabaseSync } = require("node:sqlite");
 let db;
 let frames;
 let passive;
+let truncate;
 let idle;
+let attempts = 0;
 const check = (force) => {
   if (db === undefined) {
     db = new DatabaseSync(workerData.filename);
@@ -688,7 +697,9 @@ const check = (force) => {
     db.exec("PRAGMA checkpoint_fullfsync = ON;");
     frames = db.prepare("PRAGMA wal_checkpoint(NOOP)");
     passive = db.prepare("PRAGMA wal_checkpoint(PASSIVE)");
+    truncate = db.prepare("PRAGMA wal_checkpoint(TRUNCATE)");
   }
+  if (!force) attempts = 0;
   const before = frames.get();
   let state = before;
   if (state.log - state.checkpointed >= workerData.frames || (force && state.log > state.checkpointed)) {
@@ -702,6 +713,24 @@ const check = (force) => {
     idle = setTimeout(() => run(true), workerData.idleMs);
   }
   parentPort.postMessage({ type: "checked", log: state.log, checkpointed: state.checkpointed });
+  // The WAL file still holds every frame it received, deleted pages included, so it is emptied
+  // once all of them are in the database. That waits for every reader to leave the WAL and holds
+  // writers meanwhile, so it waits only briefly and looks again later, a bounded number of times.
+  const settled = state.log > 0 && state.log === state.checkpointed;
+  if (state.log > 0 && (settled || force) && attempts < workerData.attempts) {
+    attempts += 1;
+    if (settled) {
+      try {
+        db.exec("PRAGMA busy_timeout = " + workerData.waitMs);
+        const result = truncate.get();
+        db.exec("PRAGMA busy_timeout = 5000;");
+        if (result.busy === 0) return;
+      } catch {
+        db.exec("PRAGMA busy_timeout = 5000;");
+      }
+    }
+    idle = setTimeout(() => run(true), workerData.retryMs);
+  }
 };
 const run = (force) => {
   clearTimeout(idle);
@@ -740,7 +769,14 @@ const startCheckpointWorker = Effect.fnUntraced(function* (filename: string) {
     () =>
       new NodeWorkerThreads.Worker(checkpointWorkerSource, {
         eval: true,
-        workerData: { filename, frames: CHECKPOINT_FRAMES, idleMs: CHECKPOINT_IDLE_MS },
+        workerData: {
+          filename,
+          frames: CHECKPOINT_FRAMES,
+          idleMs: CHECKPOINT_IDLE_MS,
+          waitMs: CHECKPOINT_TRUNCATE_WAIT_MS,
+          retryMs: CHECKPOINT_TRUNCATE_RETRY_MS,
+          attempts: CHECKPOINT_TRUNCATE_ATTEMPTS,
+        },
       }),
   );
   if (Result.isFailure(started)) {
@@ -812,6 +848,16 @@ const make = Effect.fn("makeWithDatabase")(function* (
           }),
       }).pipe(Effect.orDie),
     );
+    // A deleted row is overwritten where it lay, so nothing deleted stays readable in the file.
+    if (options.readonly !== true) {
+      yield* Effect.try({
+        try: () => db.exec("PRAGMA secure_delete = ON"),
+        catch: (cause) =>
+          new SqlError({
+            reason: classifyError(cause, "Failed to enable secure delete", "exec"),
+          }),
+      });
+    }
     const statementReaderCache = new WeakMap<NodeSqlite.StatementSync, boolean>();
     const hasRows = (statement: NodeSqlite.StatementSync): boolean => {
       const cached = statementReaderCache.get(statement);

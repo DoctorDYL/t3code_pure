@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Clock from "effect/Clock";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -22,6 +23,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as Schema from "effect/Schema";
+import { vi } from "vite-plus/test";
 
 import * as CloudLink from "../cloud/CloudLink.ts";
 import * as ServerConfig from "../config.ts";
@@ -56,6 +58,14 @@ const notLinked: EnvironmentCloudLinkStateResult = {
   relayIssuer: null,
   publishAgentActivity: false,
 };
+// Config values are read once per process by default; this is the environment as it is now.
+const currentEnv = () =>
+  Object.fromEntries(
+    Object.entries(process.env).filter(
+      (entry): entry is [string, string] => entry[1] !== undefined,
+    ),
+  );
+
 const makeLayerRoutes = (
   capture: (auth: EnvironmentAuth.EnvironmentAuth["Service"]) => void,
   linkState: EnvironmentCloudLinkStateResult,
@@ -88,6 +98,7 @@ const makeLayerRoutes = (
       ),
     ),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    Layer.provideMerge(ConfigProvider.layer(ConfigProvider.fromEnv({ env: currentEnv() }))),
   );
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -787,47 +798,59 @@ it.live("an app approval code approves only an app sign-in, at its own level", (
   ),
 );
 
+// A client's sign-in: where `/oauth/mcp/authorize` sends it, and the query it carries.
+const agentSignInHandoff = (tunnelHostname: string, peerLink = false) =>
+  withRoutes(
+    (handler) =>
+      Effect.gen(function* () {
+        const registered = yield* handler(
+          at("/oauth/mcp/register", {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: encodeJson({
+              client_name: "Agent",
+              redirect_uris: [REDIRECT],
+              token_endpoint_auth_method: "none",
+              ...(peerLink ? { software_id: MCP_PEER_LINK_SOFTWARE_ID } : {}),
+            }),
+          }),
+        ).pipe(Effect.flatMap(json<{ client_id: string }>));
+        const query = new URLSearchParams(
+          authorizeParams(registered.client_id, "http://localhost:51234/callback"),
+        );
+        const response = yield* handler(at(`/oauth/mcp/authorize?${query}`));
+        return { location: response.headers.get("location")!, query: query.toString() };
+      }),
+    { ...notLinked, linked: true, cloudUserId: "user_1", tunnelHostname },
+  );
+
 it.effect(
-  "sends an app sign-in on the linked tunnel to the hosted app, and a link to its own page",
+  "sends an app sign-in on the linked tunnel to the configured web app, and a link to its own page",
   () =>
     Effect.gen(function* () {
-      const handoff = (tunnelHostname: string, peerLink = false) =>
-        withRoutes(
-          (handler) =>
-            Effect.gen(function* () {
-              const registered = yield* handler(
-                at("/oauth/mcp/register", {
-                  method: "POST",
-                  headers: { "content-type": "application/json" },
-                  body: encodeJson({
-                    client_name: "Agent",
-                    redirect_uris: [REDIRECT],
-                    token_endpoint_auth_method: "none",
-                    ...(peerLink ? { software_id: MCP_PEER_LINK_SOFTWARE_ID } : {}),
-                  }),
-                }),
-              ).pipe(Effect.flatMap(json<{ client_id: string }>));
-              const query = new URLSearchParams(
-                authorizeParams(registered.client_id, "http://localhost:51234/callback"),
-              );
-              const response = yield* handler(at(`/oauth/mcp/authorize?${query}`));
-              return { location: response.headers.get("location")!, query: query.toString() };
-            }),
-          { ...notLinked, linked: true, cloudUserId: "user_1", tunnelHostname },
-        );
+      // Read when `withRoutes` builds the routes below.
+      vi.stubEnv("T3CODE_HOSTED_APP_URL", "https://app.example.test");
+      yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
 
-      const onTunnel = yield* handoff("box.example.ts.net");
+      const onTunnel = yield* agentSignInHandoff("box.example.ts.net");
       const hosted = new URL(onTunnel.location);
-      expect(`${hosted.origin}${hosted.pathname}`).toBe("https://app.t3.codes/approve-agent");
+      expect(`${hosted.origin}${hosted.pathname}`).toBe("https://app.example.test/approve-agent");
       expect(hosted.searchParams.get("environment")).toEqual(expect.any(String));
       hosted.searchParams.delete("environment");
       expect(hosted.searchParams.toString()).toBe(onTunnel.query);
 
-      const elsewhere = yield* handoff("other.t3coderelay.com");
+      const elsewhere = yield* agentSignInHandoff("other.t3coderelay.com");
       expect(elsewhere.location).toBe(`/connect-agent?${elsewhere.query}`);
-      const peerLink = yield* handoff("box.example.ts.net", true);
+      const peerLink = yield* agentSignInHandoff("box.example.ts.net", true);
       expect(peerLink.location).toBe(`/connect-agent?${peerLink.query}`);
     }),
+);
+
+it.effect("links a linked tunnel to its own page when the deployment serves no web app", () =>
+  Effect.gen(function* () {
+    const onTunnel = yield* agentSignInHandoff("box.example.ts.net");
+    expect(onTunnel.location).toBe(`/connect-agent?${onTunnel.query}`);
+  }),
 );
 
 it.live("one-click approves only access the browser session holds the scopes for", () =>

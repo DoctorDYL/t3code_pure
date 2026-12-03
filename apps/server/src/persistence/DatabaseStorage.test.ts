@@ -79,6 +79,7 @@ const compactionLayer = (
       Layer.succeed(ProjectionMaintenance.ProjectionMaintenanceV2, {
         pruneEventStore,
         purgeDeletedThread: () => Effect.succeed(0),
+        eraseReleasedThread: () => Effect.void,
       }),
     ),
     Layer.provide(Sqlite.layerMemory),
@@ -204,4 +205,72 @@ it.effect(
       yield* TestClock.adjust(500);
       yield* Deferred.await(restarted);
     }).pipe(Effect.provide(testConfig.pipe(Layer.provideMerge(NodeServices.layer)))),
+);
+
+// Only the default data directory is rewritten, and the free-space check reads that folder.
+const userdataConfig = Layer.unwrap(
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const config = yield* ServerConfig.ServerConfig;
+    const path = yield* Path.Path;
+    const dbPath = path.join(config.baseDir, "userdata", path.basename(config.dbPath));
+    yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
+    return Layer.succeed(ServerConfig.ServerConfig, { ...config, dbPath });
+  }),
+).pipe(Layer.provideMerge(testConfig), Layer.provideMerge(NodeServices.layer));
+
+// Built before the storage, so nothing caches the mode the empty database starts with.
+const legacyDatabaseLayer = DatabaseStorage.layer.pipe(
+  Layer.provide(ProjectionMaintenance.layer),
+  Layer.provide(
+    Layer.effectDiscard(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql.unsafe("PRAGMA auto_vacuum = NONE");
+        yield* sql`VACUUM`;
+      }),
+    ).pipe(Layer.provideMerge(Sqlite.layerMemory)),
+  ),
+  Layer.provideMerge(userdataConfig),
+  Layer.provideMerge(Sqlite.layerMemory),
+  Layer.provide(NodeServices.layer),
+);
+
+it.effect(
+  "a database from before deleted rows were overwritten is rewritten once no work runs",
+  () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const storage = yield* DatabaseStorage.DatabaseStorage;
+      const at = "2026-01-01T00:00:00.000Z";
+      yield* sql`CREATE TABLE kept (value TEXT)`;
+      yield* sql`INSERT INTO kept VALUES ('still here')`;
+      assert.deepEqual(yield* sql`PRAGMA auto_vacuum`, [{ auto_vacuum: 0 }]);
+      yield* sql`INSERT INTO orchestration_v2_effect_outbox ${sql.insert({
+        effect_id: "effect:rewrite",
+        command_id: "command:rewrite",
+        thread_id: "thread:rewrite",
+        effect_type: "terminal.cleanup",
+        payload_json: "{}",
+        status: "running",
+        available_at: at,
+        created_at: at,
+        updated_at: at,
+      })}`;
+
+      // Writes would wait behind the rewrite, so it waits for running work.
+      yield* storage.rewriteLegacyDatabase;
+      assert.deepEqual(yield* sql`PRAGMA auto_vacuum`, [{ auto_vacuum: 0 }]);
+
+      yield* sql`UPDATE orchestration_v2_effect_outbox SET status = 'succeeded'`;
+      yield* storage.rewriteLegacyDatabase;
+      assert.deepEqual(yield* sql`PRAGMA auto_vacuum`, [{ auto_vacuum: 2 }]);
+      assert.deepEqual(yield* sql`SELECT value FROM kept`, [{ value: "still here" }]);
+      // From now on the database returns freed pages on its own.
+      yield* sql`CREATE TABLE discarded (value BLOB)`;
+      yield* sql`INSERT INTO discarded VALUES (zeroblob(2097152))`;
+      yield* sql`DROP TABLE discarded`;
+      yield* storage.reclaim;
+      assert.equal((yield* sql`PRAGMA freelist_count`)[0]?.freelist_count, 0);
+    }).pipe(Effect.provide(legacyDatabaseLayer)),
 );

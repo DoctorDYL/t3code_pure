@@ -1,15 +1,19 @@
 import type { RelayAgentActivityAggregateState } from "@t3tools/contracts/relay";
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
-import { hashTelemetryId } from "@t3tools/shared/telemetryId";
+import * as Hex from "effect/encoding/Hex";
+import { sha256 } from "@noble/hashes/sha2";
 import {
   activityPhasePriority,
   TERMINAL_AGENT_ACTIVITY_DISPLAY_TTL_MS,
 } from "./agentActivityAggregate.ts";
 import { agentActivityExpiresAt } from "./agentActivityPayloads.ts";
 
+// SHA-256 hex of the account and device, which the app recomputes; FCM never sees the account id.
+const accountHash = (userId: string, deviceId: string) =>
+  Hex.encode(sha256(new TextEncoder().encode(`${userId}:${deviceId}`)));
+
 /**
- * Lets the device ignore pushes for an account it no longer has without FCM
- * seeing the account id. Builds before 2.4.0 only match the raw `user_id`.
+ * Builds before 2.4.0 only match the raw `user_id`.
  */
 export function androidRecipientData(userId: string, deviceId: string, appVersion: string | null) {
   const readsHash =
@@ -18,7 +22,7 @@ export function androidRecipientData(userId: string, deviceId: string, appVersio
     compareSemverVersions(appVersion, "2.4.0") >= 0;
   return {
     device_id: deviceId,
-    user_hash: hashTelemetryId(`${userId}:${deviceId}`),
+    user_hash: accountHash(userId, deviceId),
     ...(readsHash ? {} : { user_id: userId }),
   };
 }

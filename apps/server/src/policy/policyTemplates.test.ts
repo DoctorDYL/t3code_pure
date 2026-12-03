@@ -9,7 +9,9 @@ import { macosProfile, windowsAdmx } from "./policyTemplates.ts";
 
 it("gives every registry value the Windows reader accepts a Group Policy control", () => {
   const admx = windowsAdmx();
-  for (const name of Object.keys(WINDOWS_POLICY_VALUES)) {
+  // Still read so a policy deployed by an older template keeps loading, but it has no setting to
+  // control: the telemetry it limited is gone.
+  for (const name of Object.keys(WINDOWS_POLICY_VALUES).filter((name) => name !== "Telemetry")) {
     assert.include(admx, `valueName="${name}"`);
   }
   for (const key of Object.keys(WINDOWS_POLICY_LISTS)) {

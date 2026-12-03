@@ -15,6 +15,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import { resolveHostCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
+import { rebuildMessageSearch } from "../orchestration-v2/messageSearchIndex.ts";
 import * as ProjectionMaintenance from "../orchestration-v2/ProjectionMaintenance.ts";
 import * as DatabaseMaintenance from "./DatabaseMaintenance.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -32,6 +33,12 @@ export class DatabaseStorage extends Context.Service<
     readonly status: Stream.Stream<DatabaseStorageStatus | null>;
     /** Checks free space, then stops the server; its shutdown runs the offline repair. */
     readonly requestReclaim: Effect.Effect<void, DatabaseReclaimError>;
+    /**
+     * Rewrites a database from before deleted rows were overwritten, which keeps what earlier
+     * versions deleted in its free pages. Writes wait behind the rewrite, so it waits for running
+     * work, and happens once: afterwards the database shrinks on its own.
+     */
+    readonly rewriteLegacyDatabase: Effect.Effect<void>;
   }
 >()("t3/persistence/DatabaseStorage") {}
 
@@ -137,6 +144,57 @@ const make = Effect.gen(function* () {
     );
   });
 
+  let rewritten = false;
+  const rewriteLegacyDatabase = Effect.gen(function* () {
+    if (rewritten || !doctorTargetsThisDatabase || (yield* readLayout).autoVacuum !== 0) return;
+    const busy = yield* sql<{ readonly busy: number }>`
+      SELECT
+        EXISTS (
+          SELECT 1 FROM orchestration_v2_projection_runs WHERE status = 'running'
+        ) OR EXISTS (
+          SELECT 1 FROM orchestration_v2_effect_outbox WHERE status IN ('pending', 'running')
+        ) AS busy
+    `;
+    if (busy[0]?.busy) return;
+    // One attempt: a failure is for the command in Settings to finish, not to repeat every minute.
+    rewritten = true;
+    const { databaseBytes, reclaimableBytes } = yield* readPages;
+    const shortfall = yield* DatabaseMaintenance.reclaimSpaceShortfall(
+      config.dbPath,
+      databaseBytes - reclaimableBytes,
+    ).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+      Effect.orElseSucceed(() => null),
+    );
+    if (shortfall !== null) {
+      yield* Effect.logWarning(
+        "The database still holds what earlier versions deleted: rewriting it needs more free space",
+        shortfall,
+      );
+      return;
+    }
+    yield* Effect.logInfo(
+      "Rewriting the database to drop what earlier versions deleted. Writes wait while it runs.",
+    );
+    // A reader keeps its snapshot throughout; the rewrite is one more write to the log.
+    yield* sql`PRAGMA auto_vacuum = INCREMENTAL`;
+    yield* sql`VACUUM`;
+    // The search index is keyed by message rowid, which the rewrite may have changed.
+    yield* rebuildMessageSearch(sql);
+    layout = undefined;
+  }).pipe(
+    Effect.withSpan("DatabaseStorage.rewriteLegacyDatabase"),
+    Effect.catch((cause) =>
+      Effect.logWarning(
+        "Database rewrite failed. The compaction command in Settings finishes it.",
+        {
+          cause,
+        },
+      ),
+    ),
+  );
+
   // Even a pass that deletes nothing scans the event store. Persist completion
   // so restarting does not trigger another scan before the six-hour interval.
   const compactedAtPath = path.join(path.dirname(config.dbPath), "compacted-at");
@@ -190,7 +248,11 @@ const make = Effect.gen(function* () {
     publishStatus.pipe(
       Effect.andThen(Effect.sleep("1 minute")),
       Effect.andThen(
-        reclaim.pipe(Effect.andThen(publishStatus), Effect.repeat(Schedule.spaced("1 minute"))),
+        reclaim.pipe(
+          Effect.andThen(rewriteLegacyDatabase),
+          Effect.andThen(publishStatus),
+          Effect.repeat(Schedule.spaced("1 minute")),
+        ),
       ),
     ),
   );
@@ -245,6 +307,7 @@ const make = Effect.gen(function* () {
     reclaim,
     status: SubscriptionRef.changes(statusRef),
     requestReclaim,
+    rewriteLegacyDatabase,
   });
 });
 

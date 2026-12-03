@@ -5,8 +5,14 @@ import {
 } from "@t3tools/shared/composerContextClipboard";
 import { threadLinkContextReferences } from "@t3tools/shared/composerContextReferences";
 import { describe, expect, it } from "vite-plus/test";
+import { setWebAppOrigin } from "@t3tools/shared/webAppOrigin";
 
+import { beforeEach } from "vite-plus/test";
 import { resolveThreadReferenceCopyTarget } from "./threadReference.ts";
+
+const WEB = "https://t3.example.test";
+
+beforeEach(() => setWebAppOrigin(WEB));
 
 const thread = {
   threadRef: { environmentId: EnvironmentId.make("env-1"), threadId: ThreadId.make("thread-1") },
@@ -78,7 +84,11 @@ describe("resolveThreadReferenceCopyTarget", () => {
   });
 
   it("copies a thread chip that pastes back as the same thread on its machine", () => {
-    const target = resolveThreadReferenceCopyTarget({ ...thread, linkedPullRequestUrl: null });
+    const target = resolveThreadReferenceCopyTarget({
+      ...thread,
+      linkedPullRequestUrl: null,
+      hostedAppUrl: WEB,
+    });
 
     expect(target).toMatchObject({
       kind: "thread",
@@ -99,17 +109,16 @@ describe("resolveThreadReferenceCopyTarget", () => {
       ],
     });
     // The plain text opens the thread anywhere and pastes back as the copied record's chip.
-    expect(target!.value).toBe("https://app.t3.codes/threads/env-1/thread-1");
+    expect(target!.value).toBe(`${WEB}/threads/env-1/thread-1`);
     expect(threadLinkContextReferences(target!.value, pasted!.records, () => undefined)).toEqual({
       text: `[Fix the login flow](t3-context://v1/thread/${pasted!.records[0]!.contextId})`,
       records: pasted!.records,
     });
   });
 
-  it("links through the build's hosted app", () => {
-    expect(
-      resolveThreadReferenceCopyTarget({ ...thread, hostedAppUrl: "https://preview.t3.codes" })
-        ?.value,
-    ).toBe("https://preview.t3.codes/threads/env-1/thread-1");
+  it("copies a deep link when the build serves no web app", () => {
+    expect(resolveThreadReferenceCopyTarget({ ...thread, linkedPullRequestUrl: null })?.value).toBe(
+      "[Fix the login flow](t3-thread://v2/env-1/thread-1)",
+    );
   });
 });
