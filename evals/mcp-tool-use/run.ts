@@ -589,11 +589,7 @@ const visibleT3Tools = (options: {
  * `browser` say whether the thread holds the `device` and `preview` capabilities, as agent device
  * and browser access decide.
  */
-const claudeQueryOptions = (
-  model: Model,
-  device = true,
-  browser = true,
-) => {
+const claudeQueryOptions = (model: Model, device = true, browser = true) => {
   // Refs whose text follows a capability read its flag; older ones ignore it.
   const input: Parameters<typeof makeClaudeQueryOptions>[0] & {
     readonly deviceToolsAvailable?: boolean;
@@ -611,11 +607,7 @@ const claudeQueryOptions = (
 };
 
 /** Text T3 appends to Claude Code's system prompt. Delegated children get the same text. */
-export const t3SystemAppend = (
-  model: Model,
-  device = true,
-  browser = true,
-) => {
+export const t3SystemAppend = (model: Model, device = true, browser = true) => {
   const { systemPrompt } = claudeQueryOptions(model, device, browser);
   if (isRecord(systemPrompt) && systemPrompt.type === "preset" && systemPrompt.append) {
     return systemPrompt.append;
