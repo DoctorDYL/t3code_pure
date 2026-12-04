@@ -25,6 +25,7 @@
   "986b0873f913a840": "A política de {organization} não permite tarefas de webhook.",
   "eebc538e25b09fe2": "A política de {organization} não permite importar cookies do navegador.",
   "7642a133db05f164": "A política de {organization} não permite abrir os servidores locais desta máquina em outros dispositivos.",
+  "e0856d6a402ad821": "A política de {organization} não permite comandos de layout de worktree de projetos.",
   "39f6771b49f9b3b6": "Usar padrão",
   "45bb0e90e1c42046": "Quando você voltar",
   "d8fa0a55446bbb0d": "Antes de o cache expirar (beta)",
@@ -52,26 +53,6 @@
   "eb0f60ef4f92ab7d": "Instale o {fj} 0.6 ou posterior em {fjUrl} e execute {fjLogin}, ou instale o {tea} 0.16 ou posterior em {teaUrl} e execute {teaLogin} para cada servidor Forgejo ou Gitea.",
   "d026a85e2e50e675": "Instale a CLI do GitCafe com {install} e execute {login}, salve um token nas Configurações ou defina {variable} no servidor.",
   "22d3c0c48a34b5b3": "Instale a CLI do TanStack Source com {install} e execute {login}, salve um token nas Configurações ou defina {variable} no servidor.",
-  "756c80ad262ef315": "Aguardando na thread original",
-  "d8df14f9905f38eb": "Enviado",
-  "e7c59185f8ab3987": "Não enviado",
-  "b54ddec9084fa955": "Fechado sem enviar",
-  "fbaa7ab5da716e50": "Bug",
-  "01bac997ea55272e": "Confuso",
-  "0f53bc8f74dfe56a": "Funcionalidade ausente",
-  "055560f307e15e30": "Documentação incorreta",
-  "78344b60f407928e": "Outros",
-  "f653846a95cd6e8f": "Tipo",
-  "f41ea186c275b56e": "Sobre",
-  "2f6e4f7cd364da73": "Resultado esperado",
-  "9d11c93d4035de3e": "O que aconteceu",
-  "c87d0595693704f9": "Alternativa utilizada",
-  "d7a4ea6ce5af44e0": "{speaker} · {count} caracteres",
-  "f5114fb9c40fd929": "Você",
-  "cd03eb1b84271c02": "Agente",
-  "bfe1a60f3f9c60fb": "Turno {turn} · {what}",
-  "dfdaa6255a416140": "Resumo de {turns, plural, one {{turns} turno recente} other {{turns} turnos recentes}}, {textTurns, plural, =0 {sem texto das mensagens} one {com o texto das mensagens do último turno} other {com o texto das mensagens dos últimos {textTurns} turnos}}{truncated, select, yes {, encurtado para caber} other {}}",
-  "afac52a5cc2dc801": "Não foi possível enviar sua resposta. Tente novamente.",
   "79d776428f4d0650": "Não foi possível carregar o arquivo. Reconecte e tente novamente.",
   "3ea34cbb1ca5ba9b": "Pré-visualização cancelada.",
   "7c0af279ecb3da3a": "As pré-visualizações de arquivos por streaming não estão disponíveis neste runtime.",
@@ -404,6 +385,7 @@
   "834ca879c14c167b": "Trabalhando",
   "582d6df7dfab86fb": "Pausada",
   "ea6583ce92507ee3": "Dormindo",
+  "7150557773b3818b": "Na fila",
   "7ea8cb8af281ce93": "Aguardando",
   "1347868f2523140e": "Concluída",
   "57d76c4614054271": "Parada",
@@ -415,6 +397,7 @@
   "d3890f4eb1508781": "Executando as próprias etapas",
   "3e7ced10c9482af0": "{step} está trabalhando",
   "237e1bcb1cf1bdec": "Dormindo em {step}",
+  "efbeb3993ee2c3f5": "Na fila de {pool}",
   "3f7b17ac5a20c8d2": "Executa {run}",
   "0306f5f324b8aaa5": "{count} execuções em andamento",
   "e8fd779b84a202a2": "Aguardando",
@@ -860,13 +843,6 @@
   "25bca212561d8ba3": "{used} / {budget} tokens",
   "2dc1d7193b9ba1ae": "{count, plural, one {{count} verificação} other {{count} verificações}}",
   "d1e4cc873f510a86": "Objetivo definido",
-  "a37fc08ee9b0a937": "Enviando feedback para a OpenAI...",
-  "66ebdd79f5bbcacd": "Feedback enviado para a OpenAI",
-  "f60f20f2831735fb": "ID da thread: {feedbackId}",
-  "bd3f2077564736f8": "Não foi possível enviar o feedback para a OpenAI",
-  "9aba95a61cc1b6e3": "Feedback enviado para a OpenAI.\n\nID da thread: `{feedbackId}`",
-  "de62133b5898fab1": "Não foi possível enviar o feedback para a OpenAI.\n\n{errorMessage}",
-  "0bed322f6071f4da": "Ocorreu um erro.",
   "78f82fef9e0c8661": "Repositórios",
   "2360ad0503c2a0a8": "Escolher repositórios",
   "05b16c85cb1e18bd": "Nenhum repositório",
@@ -1341,6 +1317,7 @@
   "2f77cc3105ddd7f8": "Provedores",
   "79b768229c9ef672": "Manutenção",
   "e1483914168d6b8e": "Notificações",
+  "f41ea186c275b56e": "Sobre",
   "7662025844bf543f": "Adicionar ambiente",
   "9ccae4cb1d9ce5a8": "Arquivados",
   "560997ace98edc9f": "Abas de navegação",
@@ -1560,7 +1537,6 @@
   "7bd3925ac9b612f5": "Contexto transferido",
   "49a888ab323521ae": "Thread ramificada",
   "5d865442753ef6c2": "Thread criada",
-  "3ccfbf7e86868c35": "Feedback para a equipe do T3",
   "3604d2f52be9539e": "Vincular {target}",
   "646de37e0bec85f8": "Chamada de ferramenta",
   "5469bba2f5569925": "Plano proposto",
@@ -1733,8 +1709,6 @@
   "a0269861cbd8c727": "Fazer uma pergunta paralela",
   "d49fc7ca60395d59": "Digite a pergunta depois de {command} e envie.",
   "d6783ef5e11f3e89": "Não foi possível iniciar um chat paralelo.",
-  "ed68b68e83ee61bf": "Inicie uma thread do {provider} primeiro",
-  "c9852e2500018a3c": "Envie uma mensagem antes de enviar feedback.",
   "7a4248cbd73fad20": "Falha ao salvar a mensagem da fila.",
   "94d640e2a0d2e849": "Chats paralelos não podem iniciar chats paralelos.",
   "3208297e5c0ed324": "Threads de subagentes não podem iniciar chats paralelos.",
@@ -2011,6 +1985,9 @@
   "782a518513f0777a": "Ativar {environment}",
   "a35685d9ad9de747": "Carregando ambientes na nuvem vinculados.",
   "91ca3ba7b2f9d6b6": "Nenhum outro ambiente na nuvem vinculado.",
+  "89bf40eb2503b6c5": "Novo dispositivo conectado a {environment}",
+  "c94b5fe9ef372bc0": "{device} se conectou pelo {product}. Se não foi você, remova-o em Configurações → Acesso no T3 Code desse computador.",
+  "bec67d0ed485f885": "{count, plural, one {{count} dispositivo se conectou} other {{count} dispositivos se conectaram}} pelo {product}. Se não foi você, remova-os em Configurações → Acesso no T3 Code desse computador.",
   "190165d4fad2f072": "A solicitação não está mais aguardando",
   "c403db0535205f50": "Ela expirou ou foi respondida em outro lugar.",
   "4e3abf0ba32ed1d6": "A solicitação ainda está aguardando. Tente novamente.",
@@ -2187,11 +2164,8 @@
   "177000bd1643352a": "Ações",
   "b80f965a578b8557": "Copiado",
   "f4a6fe781a07f2aa": "Copiar relatório de falha",
-  "13c5214251f7d058": "Relatórios de falhas",
-  "b3f6c24b0bf18cfb": "Enviar relatórios de falhas",
   "93eb8ae0bf209025": "Lendo log de falhas…",
   "4429ccae147b2b2f": "Cole o relatório em uma issue do GitHub. Ele contém a versão do app, a mensagem de erro do JavaScript e a pilha de componentes. As mensagens de erro podem citar valores do app, então revise antes de compartilhar.",
-  "58df920ec2681250": "Quando o app falha ou encontra um erro, ele envia a mensagem de erro, o stack trace, a versão do app e o modelo e a versão do sistema do dispositivo à equipe do T3 Code. Cada inicialização também envia os tempos de inicialização. Os relatórios levam um ID aleatório desta instalação.",
   "9544305f2964486f": "Não foi possível exibir o diff",
   "a488d0f5de859d6b": "Tente carregar a visualização do diff novamente.",
   "0c72282254a37568": "Tentar o diff novamente",
@@ -2584,6 +2558,7 @@
   "1e726fbe61076269": "Alargar painel",
   "4af8c6ef39e00592": "Estreitar painel",
   "54940a3e03ca7fc7": "{width} pontos de largura",
+  "0bed322f6071f4da": "Ocorreu um erro.",
   "b1043ff2793170eb": "O projeto já existe",
   "34d24b23043908f5": "{title} ainda está arquivado. Tente novamente mais tarde.",
   "cc5e0eb3b8d438e5": "Projeto não adicionado",
@@ -2836,6 +2811,7 @@
   "dff9e061996e7b1d": "Ativar o merge automático?",
   "dafc4bac6e5e37b0": "Desativar o merge automático?",
   "88c7a80c40bbfe56": "Mesclar {layers} em {base} usando {kind, select, squash {squash} merge {merge} rebase {rebase} fastForward {fast-forward} other {{method}}}. As camadas acima de #{number} continuam abertas.",
+  "892f08d21b8e48a9": "Mesclar {layers} em {base} usando {kind, select, squash {squash} merge {merge} rebase {rebase} fastForward {fast-forward} other {{method}}} quando os requisitos forem atendidos. Isso pode acontecer imediatamente.",
   "700223fdcaa96bb7": "Mesclar #{number} usando {kind, select, squash {squash} merge {merge} rebase {rebase} fastForward {fast-forward} other {{method}}} quando os requisitos forem atendidos. Isso pode acontecer imediatamente.",
   "de93a05a4db7ab76": "Impede que o provedor mescle {term, select, mr {este merge request} cr {esta solicitação de alteração} other {este pull request}} automaticamente.",
   "385ba70d2783260b": "Mesclar #{number} em {branch} usando {kind, select, squash {squash} merge {merge} rebase {rebase} fastForward {fast-forward} other {{method}}}.",
@@ -3790,6 +3766,8 @@
   "b239ba3ce2899a3e": "Ou use suas próprias credenciais",
   "f0e6397ab4de588e": "Token",
   "ed83b25c71c98a20": "Escolha um ou mais {scope}s do {tracker} para cada projeto. As issues deles aparecem ao lado das do repositório, e os agentes criam novas issues no primeiro, a menos que outro seja pedido.",
+  "99d51127f573296b": "Outra conta",
+  "8ec2c57414669b79": "Conecte um segundo espaço de trabalho ou usuário do {tracker}.",
   "ce2136b36f87b655": "Conecte este ambiente para alterar as configurações dele.",
   "a90a441fd0e08de7": "Este ambiente",
   "32fb83554cfd85b4": "Modelos de transcrição",
@@ -3864,20 +3842,11 @@
   "b0c77717b7d7b4a3": "Novas threads",
   "8c8cf0bc2721cb2c": "Usar o último projeto",
   "7d8bec2dc3f0e1a6": "Inicia novas threads no último projeto que você usou neste dispositivo.",
-  "433b169ed2d7c841": "Beta: Feedback dos agentes",
-  "6d041cfb704a9760": "Beta: Feedback dos agentes · {label}",
-  "d85822b18e9475df": "Gerenciado por {organization}.",
   "e2720410a76346cd": "Beta: {feature}",
-  "90a258fff61fd77e": "Desativado",
-  "f29d1dade4dde8aa": "Os agentes não enviam feedback para a equipe do T3.",
-  "4060244a7079a0d2": "Quando eu pedir",
-  "6884bc7f170e0d9d": "Quando você pede, vê um breve relatório e o envia se aprovar.",
-  "e88c9d8769544731": "Automático",
-  "5b4b3003b87b4737": "Os agentes também relatam por conta própria os problemas que encontram no T3 Code.",
+  "d85822b18e9475df": "Gerenciado por {organization}.",
   "c8c52fccfab3ed12": "Dias inativos",
   "bd1801b4c1402c9f": "Os padrões de conclusão automática diferem",
   "a39859173ceced06": "Agrupa as threads em andamento e em monitoramento em uma seção Trabalhando. Elas voltam ao topo da lista quando precisam de você. Enquanto isso estiver ativado, as threads ativas são ordenadas por tempo e não podem ser movidas.",
-  "3a260203f2c67208": "Os relatórios vão para a equipe do T3. Um relatório que você pede é mostrado primeiro para você em um cartão, com um resumo dos turnos recentes. Ative \"Incluir a conversa\" nele para adicionar as mensagens dos turnos de que o relatório trata.",
   "eb4898101556e51c": "Baixar {model}?",
   "8dde46fc67352f68": "{environment} vai baixar {size} e usá-lo como modelo de transcrição.",
   "c7b23984157bfd35": "Baixar",
@@ -4053,7 +4022,6 @@
   "3f4d52eb20b2c231": "vincular máquina",
   "a153544a5fadb6cb": "checkout rápido de worktree",
   "1c17afcab29fcfea": "cache de clones",
-  "6fdf9ac26f1b65b3": "feedback dos agentes",
   "9a7d63c1ed8ea2c2": "atualizações",
   "6cbbbfe7191d82d1": "atualizações de provedores",
   "1f1b06dd5896df8a": "reiniciar",
@@ -4168,8 +4136,6 @@
   "25b22a00dae2d1ec": "Nenhum comando correspondente.",
   "f8d88331e2a1ec4c": "Nenhum resultado.",
   "f361df7c168544f1": "Dispensar erro",
-  "73af9dd121cb467b": "Dispensar aviso de feedback",
-  "7c1fee250333bb01": "Copiar ID",
   "2b7fd345e4f4fd6e": "Cancelar a edição da mensagem na fila",
   "b2ec7dff2dde1179": "Editando mensagem da fila",
   "faeebf9714efe741": "Dispensar limites de uso",
@@ -4201,16 +4167,6 @@
   "445f39cb8938d2a8": "Disponível após a primeira mensagem",
   "8245b10a0b796312": "Esta ação precisa de uma thread salva.",
   "6e77208b9fd783df": "Não foi possível fazer pull",
-  "124b37e4aa047e44": "Incluir a conversa",
-  "bb081b4501ebd5a7": "Enviar",
-  "0c1ee94383c707e0": "Não enviar",
-  "18d144bcd97f0371": "Ocultar",
-  "9e8b7675aab946c3": "Mostrar",
-  "4e0710d19dfc2e7e": "Enviar este relatório para a equipe do T3?",
-  "bddfc683c21e1362": "Isto é tudo o que sai da sua máquina. Nada é enviado até você tocar em Enviar.",
-  "bf19826f81484328": "Incluir a conversa",
-  "260c6b45f52d2f27": "Adiciona o texto das suas mensagens e das respostas do agente {textTurns, plural, one {no último turno} other {nos últimos {textTurns} turnos}}.",
-  "ddb7e6f8ce99e657": "Somente quem pode executar agentes nesta máquina pode enviar ou recusar o relatório.",
   "433e4a9af4b69ebb": "Sua próxima mensagem inicia uma sessão nova. O agente não verá as mensagens anteriores desta thread.",
   "e1189d2e582b008d": "Manter a sessão atual",
   "a4380762611c94e4": "Controle de versão",
@@ -4326,15 +4282,6 @@
     },
     " foi fechado"
   ],
-  "705cf2b2ee4e0e42": [
-    "O app ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " saiu da página e foi interrompido"
-  ],
   "796b81c4875c4feb": [
     "O app ",
     {
@@ -4349,6 +4296,15 @@
       "v": "v"
     },
     " mais recente neste ambiente. Atualize o servidor para usá-lo."
+  ],
+  "705cf2b2ee4e0e42": [
+    "O app ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " saiu da página e foi interrompido"
   ],
   "5ef18e4d39b398bf": [
     "Não foi possível carregar o app ",
@@ -4654,6 +4610,7 @@
   "623b6e7bc72d2688": "Escolha a fonte da citação",
   "ae98d7a6f90f56f2": "Este texto aparece mais de uma vez. Escolha o trecho que você selecionou.",
   "a047920204bc0ec7": "Ocorrência {index} de {count}",
+  "cd03eb1b84271c02": "Agente",
   "0226edfcba8db105": "{label}: {summary}",
   "5d2859f3b56ad6cf": "Toque duas vezes para ocultar a mensagem.",
   "eeab9a05a719d266": "Toque duas vezes para mostrar a mensagem.",
@@ -4798,10 +4755,10 @@
   "c11a66f71057f074": "Seu prompt contém \"ultrathink\" no texto. Remova para mudar esta opção.",
   "b589c01784b9a88c": "Encontrar um modelo",
   "9b0277205d8a9b04": "Todos os provedores",
-  "72ae7e7c5ca1c5fc": "Somente favoritos",
   "279ab25bdca98778": "Configurações da thread",
   "0ef86daa831dde67": "Cancelar configurações da thread",
   "cb27bc9ea63671c0": "Filtros de modelos",
+  "72ae7e7c5ca1c5fc": "Somente favoritos",
   "441bfc4afe4b5760": "Provedor",
   "33c68c5151a81e31": "Mostrar modelos legados",
   "ce9438608fd47e03": "Salvar",
@@ -4969,6 +4926,7 @@
   "5a2d803b3ea43f18": "Limite de uso atingido.",
   "d5365c5e28a18442": "{summary}: {message}",
   "bff5692f10fc10b0": "Mantenha pressionado para copiar.",
+  "1a1beecff68a6e61": "Verificar conta Google",
   "a1984c617f973156": "{preview}, a chamada de ferramenta falhou",
   "38574c0d1e49b278": "{preview}, conectado",
   "fd0d04d5a6627f70": "Abre a thread deste agente. Mantenha pressionado para copiar.",
@@ -5266,6 +5224,8 @@
   "cd5d90cbbfae32f6": "Gravando {time}",
   "6236e2f587bc4eb4": "Transcrevendo",
   "4e430d5ea01c249b": "Não foi possível enviar a resposta",
+  "a3c43735e1a81498": "Motivo para {title}",
+  "bfad234f016cfa3f": "O motivo, em uma frase. Ele acompanha a resposta que você escolher.",
   "e721a8b98f44d5f7": "Perguntar ao agente primeiro",
   "e39f89c909df4db0": "Não foi possível retomar a execução",
   "28c9dd162825c117": "Cancelar esta execução?",
@@ -5292,6 +5252,14 @@
       "v": "v"
     }
   ],
+  "e114d37b32ab0dc7": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " precisa de um motivo."
+  ],
   "9de4e24c9273b496": "Esta conexão pode ler execuções, mas não respondê-las.",
   "6dac41769b114edf": [
     {
@@ -5312,16 +5280,56 @@
   "59a3213338779c6e": "Concluída",
   "5a3b1fe78182d8dc": "Respondeu {choice}",
   "b17bd06e3b1ec0d2": "Respondeu {choice}: {reason}",
+  "99451a5d2d40440f": "Retirada por {by}.",
+  "3ee30a50b70fffab": "Retirada por {by}: {reason}",
   "89102905bf09b0e8": "Assistir ao vivo",
   "eea0013efc9e4339": "Transcrição",
   "ba8337dca3232880": "Abrir execução",
+  "235902a19e95833b": [
+    "por você,",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "3759768c5d342c22": [
+    "respondida",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "8afa4fbe16f95bcf": [
+    "por ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ",",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
   "cab70ed0237438ef": "Carregando a etapa…",
   "30a5be40eb956663": "trabalhando",
   "edc8f6e9720f4eda": "em espera",
   "0684698b49273da5": "aguardando",
+  "0398ca6c1d24b92d": "na fila, o próximo",
+  "0af6d5ffd5166214": "{count, plural, one {na fila, {count} à frente} other {na fila, {count} à frente}}",
   "063173aa16052cb9": "em andamento",
   "3ba4cf953dd20f22": "falhou",
+  "0f93532dd76391fc": "Você respondeu {choice}",
+  "7e1fd2eb570a372b": "{who} respondeu {choice}",
   "e777db2880f53a46": "ninguém respondeu",
+  "201490988858b511": "retirada por {by}",
   "34f59bbbead0b97f": "{names} e mais {count}",
   "ac1556f6ce89a5ea": "{count} em paralelo",
   "e197c4963bacc746": "{count} em execução",
@@ -5334,6 +5342,7 @@
   "f25af5332ffc3734": "Nada aguarda você.",
   "c3f0119b8d6231f8": "Nada em execução.",
   "33028dfc1229eaa6": "Nenhuma execução ainda.",
+  "e4d1316c85ed7066": "Nenhuma pergunta desse tipo aguarda você.",
   "156ff7b625287a1e": "Ocultar puladas",
   "69b985b97ab45e6b": "Mostrar puladas ({count})",
   "8f6589c9e0ac5d4e": "Nenhum ambiente conectado",
@@ -5341,8 +5350,8 @@
   "b9aae2f7cdb1a379": "Nenhuma execução de workflow ainda",
   "ace8fc1c643cf9f6": "Um workflow reúne agentes, código, agendamentos e perguntas para você em uma única execução que sobrevive a reinicializações. Escreva um no seu computador, em Workflows e depois Definições.",
   "fc9c3a00cfc18b55": "Todos os tipos",
-  "e4d1316c85ed7066": "Nenhuma pergunta desse tipo aguarda você.",
   "45a94c724845ec1d": "Outras",
+  "fceb81aa6685fb47": "Chats",
   "86798f07ba2d7f4d": "Pesquisar issues",
   "484cd83bb303bab8": "Pesquisar pull requests",
   "75ed31fcea4f741a": "Filtrar issues",
@@ -5376,7 +5385,6 @@
   "f03ba5bbef74ca6d": "Issues",
   "ee0df48be7144de4": "Workflows",
   "724eacadecd3a4cf": "Uso",
-  "fceb81aa6685fb47": "Chats",
   "f1bb8f9323639c63": "PRs",
   "a3bd0ffad2733714": "Guia de revisão",
   "399447461c149bb1": "Reconecte ou peça a alguém com acesso de escrita para tentar novamente.",
@@ -5627,69 +5635,5 @@
   "ad208e3e32c85029": "Ocultar todas",
   "3328503592789bed": "Zen",
   "856812e7e1fc445e": "Chamadas de ferramentas no chat",
-  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem.",
-  "99d51127f573296b": "Outra conta",
-  "8ec2c57414669b79": "Conecte um segundo espaço de trabalho ou usuário do {tracker}.",
-  "892f08d21b8e48a9": "Mesclar {layers} em {base} usando {kind, select, squash {squash} merge {merge} rebase {rebase} fastForward {fast-forward} other {{method}}} quando os requisitos forem atendidos. Isso pode acontecer imediatamente.",
-  "89bf40eb2503b6c5": "Novo dispositivo conectado a {environment}",
-  "c94b5fe9ef372bc0": "{device} se conectou pelo {product}. Se não foi você, remova-o em Configurações → Acesso no T3 Code desse computador.",
-  "bec67d0ed485f885": "{count, plural, one {{count} dispositivo se conectou} other {{count} dispositivos se conectaram}} pelo {product}. Se não foi você, remova-os em Configurações → Acesso no T3 Code desse computador.",
-  "18c30aa94d0a807f": "Diagnóstico de conexão",
-  "eb287395a09cd288": "Enviar traces de conexão",
-  "6787f93bbf6ce0b6": "Ajuda a equipe do T3 Code a corrigir problemas de conexão. Os traces incluem tempos, tipos de erro, um ID desta sessão do app e a versão do app, nunca suas conversas, prompts ou código. Você pode mudar isso em Configurações > Sobre o T3 Code > Diagnóstico.",
-  "0b1e4aecbd38e0cf": "Quando o app se conecta a um computador pelo {product}, ele envia à equipe do T3 Code quanto tempo cada etapa levou, o tipo de erro, um ID desta sessão do app e a versão do app. Os traces nunca incluem suas conversas, prompts ou código.",
-  "e0856d6a402ad821": "A política de {organization} não permite comandos de layout de worktree de projetos.",
-  "7150557773b3818b": "Na fila",
-  "efbeb3993ee2c3f5": "Na fila de {pool}",
-  "0398ca6c1d24b92d": "na fila, o próximo",
-  "0af6d5ffd5166214": "{count, plural, one {na fila, {count} à frente} other {na fila, {count} à frente}}",
-  "e114d37b32ab0dc7": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " precisa de um motivo."
-  ],
-  "7e1fd2eb570a372b": "{who} respondeu {choice}",
-  "a3c43735e1a81498": "Motivo para {title}",
-  "bfad234f016cfa3f": "O motivo, em uma frase. Ele acompanha a resposta que você escolher.",
-  "3759768c5d342c22": [
-    "respondida",
-    " ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    }
-  ],
-  "8afa4fbe16f95bcf": [
-    "por ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ",",
-    " ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    }
-  ],
-  "0f93532dd76391fc": "Você respondeu {choice}",
-  "235902a19e95833b": [
-    "por você,",
-    " ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    }
-  ],
-  "1a1beecff68a6e61": "Verificar conta Google",
-  "99451a5d2d40440f": "Retirada por {by}.",
-  "3ee30a50b70fffab": "Retirada por {by}: {reason}",
-  "201490988858b511": "retirada por {by}"
+  "8d545d54c0a9e950": "Oculta os comandos, edições e pesquisas que os agentes executam. \"Ocultar bem-sucedidas\" mantém as falhas. Zen mostra só as respostas finais. Aprovações, perguntas e erros sempre aparecem."
 }

@@ -82,29 +82,26 @@ const sections = [
               headline.
             </li>
             <li>
-              <strong>Product usage data.</strong> By default, T3 Code sends us anonymous usage
-              data, such as which provider and model a turn used, whether it succeeded, and your app
-              version and operating system. We use it to improve the product. You can turn this off
-              at any time; see “Product Usage Data” under Your Choices below.
-            </li>
-            <li>
               <strong>Information you provide to us.</strong> We collect information that you choose
-              to provide when you request support, send feedback, or otherwise communicate with us.
+              to provide when you request support or otherwise communicate with us.
             </li>
           </ul>
+          <p>
+            <strong>No product analytics or crash telemetry.</strong> T3 Code sends no product
+            analytics, crash reports, or relay diagnostic traces to T3 Tools.
+          </p>
 
           <h3>Personal Information From Users of Our Site Generally</h3>
           <p>
             When you visit the Site or use online portions of the Services, we and our service
-            providers may automatically log online identifiers and internet-activity information,
-            including your Internet Protocol (IP) address, device and operating-system type, browser
-            or app type and version, pages viewed, access times, request timestamps, connection
-            events, latency, error details, and diagnostic traces. The amount of information we
-            collect depends on the Services you use and your device and browser settings.
+            providers may automatically log standard request information, including your Internet
+            Protocol (IP) address, device and operating-system type, browser or app type and
+            version, pages viewed, and access times. The amount of information we collect depends on
+            the Services you use and your device and browser settings.
           </p>
           <p>
-            We use operational and diagnostic information to provide, secure, maintain, and
-            troubleshoot the Services, not for targeted advertising.
+            We use this operational information to provide, secure, and maintain the Site and online
+            Services, not for targeted advertising or product analytics.
           </p>
 
           <h3>Information We Get From Others</h3>
@@ -118,8 +115,7 @@ const sections = [
           <h3>Cookies and Local Storage</h3>
           <p>
             The Site and online portions of the Services may use cookies or similar technologies to
-            operate essential features, maintain sessions, remember preferences, and understand
-            whether the Services are functioning correctly. T3 Code also stores connection settings,
+            operate essential features, maintain sessions, and remember preferences. T3 Code also stores connection settings,
             credentials, preferences, drafts, and cached thread, file, branch, and server metadata on
             your device. Credentials and session tokens use platform-provided protected storage where
             supported. Information stored only on your device is not collected by T3 Tools unless it
@@ -158,14 +154,10 @@ const sections = [
             <li>To establish and verify your identity and authenticate your account;</li>
             <li>To link and protect devices and environments and deliver optional notifications;</li>
             <li>To process and fulfill requests you make through the Services;</li>
-            <li>To provide customer service and respond to support requests and feedback;</li>
+            <li>To provide customer service and respond to support requests;</li>
             <li>To communicate with you about the Services and your relationship with us;</li>
             <li>To monitor reliability, prevent abuse, and investigate security incidents;</li>
-            <li>To comply with applicable law and enforce the terms governing the Services; and</li>
-            <li>
-              To analyze and improve T3 Code using product usage data and aggregated,
-              de-identified, or other anonymous operational information.
-            </li>
+            <li>To comply with applicable law and enforce the terms governing the Services.</li>
           </ul>
 
           <h3>Training of AI Models</h3>
@@ -246,23 +238,8 @@ const sections = [
               >.
             </li>
             <li>
-              <strong>PostHog</strong> <em>(PostHog, Inc.)</em>.<br />
-              We use PostHog to receive and analyze product usage data.<br />
-              You can view PostHog's privacy policy here:{" "}<a href="https://posthog.com/privacy"
-                >https://posthog.com/privacy</a
-              >.
-            </li>
-            <li>
-              <strong>Axiom</strong> <em>(Axiom, Inc.)</em>.<br />
-              We use Axiom for operational diagnostics that help us maintain and troubleshoot the
-              Services.<br />
-              You can view Axiom's privacy policy here:{" "}<a
-                href="https://axiom.co/docs/legal/privacy">https://axiom.co/docs/legal/privacy</a
-              >.
-            </li>
-            <li>
               <strong>Expo</strong> <em>(650 Industries, Inc.)</em>.<br />
-              We use Expo for application updates and related mobile-app services.<br />
+              We use Expo for mobile application updates.<br />
               You can view Expo's privacy policy here:{" "}<a href="https://expo.dev/privacy"
                 >https://expo.dev/privacy</a
               >.
@@ -342,11 +319,11 @@ const sections = [
             and notification permissions in your device settings.
           </p>
 
-          <h3>Product Usage Data</h3>
+          <h3>Telemetry and Diagnostics</h3>
           <p>
-            To stop sending product usage data, set the environment variable{" "}
-            <code>T3CODE_TELEMETRY_ENABLED=false</code>{" "}where T3 Code runs, for example in your
-            shell profile, and restart T3 Code.
+            T3 Code sends no product analytics, crash reports, or relay diagnostic traces to T3
+            Tools. You can inspect local server diagnostics or optionally send OpenTelemetry signals
+            to your own receiver under <strong>Settings → Maintenance → Diagnostics</strong>.
           </p>
 
           <h3>Cookies and Local Data</h3>
@@ -363,9 +340,8 @@ const sections = [
             We retain account, environment-link, device-registration, notification, and security
             information while your account or the relevant feature is active and for as long as
             reasonably necessary to provide the Services, protect them from abuse, comply with law,
-            and resolve disputes. Operational diagnostic traces are configured to expire after 30
-            days. Some records may remain longer in backups or where retention is required for
-            security, fraud prevention, or legal compliance.
+            and resolve disputes. Some records may remain longer in backups or where retention is
+            required for security, fraud prevention, or legal compliance.
           </p>
           <p>
             To request deletion of your T3 account and associated T3 Connect data, email{" "}<a
@@ -394,8 +370,7 @@ const sections = [
             administrative, technical, and organizational safeguards designed to protect personal
             information from unauthorized access, use, or disclosure. These safeguards include
             encrypted network transport, scoped and proof-bound access tokens for supported
-            connection flows, protected credential storage, and redaction of authorization headers
-            from relay diagnostics.
+            connection flows, and protected credential storage.
           </p>
           <p>
             No method of transmission over the Internet or method of electronic storage is completely
