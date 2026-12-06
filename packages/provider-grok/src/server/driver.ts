@@ -216,10 +216,9 @@ export const GrokDriver: ProviderDriver<GrokSettings, GrokDriverEnv, Path.Path> 
             snapshot.auth.status === "authenticated"
           ),
         (snapshot) =>
-          readGrokAccount(processEnv).pipe(
-            Effect.map(({ email, usageLimits }) => ({
+          readGrokAccount().pipe(
+            Effect.map(({ usageLimits }) => ({
               ...snapshot,
-              auth: email ? { ...snapshot.auth, email } : snapshot.auth,
               usageLimits,
             })),
           ),

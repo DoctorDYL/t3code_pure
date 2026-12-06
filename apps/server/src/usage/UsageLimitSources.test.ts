@@ -251,105 +251,93 @@ it.effect("reads a management key from its secret provider", () => {
   );
 });
 
-it.effect("keeps an account's last good reading when the hub's next read of it is refused", () => {
-  let refused = true;
-  let workspace = "account-a";
-  let listsIdentity = true;
-  const readAccount = Effect.gen(function* () {
-    const sources = yield* UsageLimitSources.make;
-    return Effect.gen(function* () {
-      yield* sources.refresh;
-      const [source] = yield* sources.current;
-      return source?.accounts[0]?.usageLimits;
-    });
-  });
-  return Effect.gen(function* () {
-    const read = yield* readAccount;
-    // Nothing to keep yet: the account stays listed as unreadable.
-    expect(yield* read).toMatchObject({ windows: [], unavailable: { reason: "probeFailed" } });
-    refused = false;
-    const good = yield* read;
-    expect(good?.windows.map((window) => window.usedPercent)).toEqual([78]);
-    expect(good?.unavailable).toBeUndefined();
-    refused = true;
-    expect(yield* read).toEqual(good);
-    // The same auth file now holds another login, whose reading is unknown.
-    workspace = "account-b";
-    expect(yield* read).toMatchObject({ windows: [], unavailable: { reason: "probeFailed" } });
-    // A file that lists no login cannot show whether the next one is the same.
-    listsIdentity = false;
-    refused = false;
-    yield* read;
-    refused = true;
-    expect(yield* read).toMatchObject({ windows: [], unavailable: { reason: "probeFailed" } });
-  }).pipe(
-    Effect.provide([
-      ServerSettings.layerTest({
-        usageLimitSources: {
-          [UsageLimitSourceId.make("hub")]: {
-            kind: "cliproxy",
-            url: "http://hub.test:8317",
-            managementKey: "management-secret",
-            enabled: true,
-          },
-        },
-      }),
-      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
-        shouldRunScopeWork: () => Effect.succeed(false),
-      }),
-      Layer.succeed(SecretResolver.SecretResolver, {
-        label: (provider) => Effect.succeed(provider),
-        read: (references) => Effect.succeed(references.map(() => undefined)),
-        invalidate: () => Effect.void,
-      }),
-      Layer.succeed(
-        HttpClient.HttpClient,
-        HttpClient.make((request) =>
-          Effect.sync(() => {
-            if (new URL(request.url).pathname.endsWith("/auth-files")) {
-              return HttpClientResponse.fromWeb(
-                request,
-                Response.json({
-                  files: [
-                    {
-                      id: "first.json",
-                      auth_index: "a",
-                      provider: "codex",
-                      ...(listsIdentity
-                        ? {
-                            email: "first@example.com",
-                            id_token: { chatgpt_account_id: workspace },
-                          }
-                        : {}),
-                    },
-                  ],
-                }),
-              );
-            }
-            const usage = {
-              plan_type: "pro",
-              rate_limit: {
-                secondary_window: {
-                  used_percent: 78,
-                  reset_at: 4070908800,
-                  limit_window_seconds: 604800,
-                },
-              },
-            };
-            return HttpClientResponse.fromWeb(
-              request,
-              Response.json(
-                refused
-                  ? { status_code: 429, body: "{}" }
-                  : { status_code: 200, body: JSON.stringify(usage) },
-              ),
-            );
-          }),
-        ),
-      ),
-      NodeCrypto.layer,
+it("keeps an account's last good reading when the hub's next read of it is refused", () => {
+  const sourceId = UsageLimitSourceId.make("hub");
+  const driver = ProviderDriverKind.make("codex");
+  const snapshot = (
+    accounts: UsageLimitSourceSnapshot["accounts"],
+    endpoint = "http://hub.test:8317",
+  ): ReadonlyArray<UsageLimitSourceSnapshot> => [
+    {
+      id: sourceId,
+      kind: "cliproxy",
+      label: "hub",
+      endpoint,
+      checkedAt: "2026-11-13T12:00:00.000Z",
+      accounts,
+    },
+  ];
+  const goodLimits = {
+    checkedAt: "2026-11-13T12:00:00.000Z",
+    windows: [{ id: "secondary", kind: "weekly" as const, label: "Weekly", usedPercent: 78 }],
+  };
+  const failedLimits = {
+    checkedAt: "2026-11-13T12:01:00.000Z",
+    windows: [] as ReadonlyArray<ServerProviderUsageWindow>,
+    unavailable: { reason: "probeFailed" as const },
+  };
+  const failedWithoutPrevious = UsageLimitSources.keepLastGoodReadings(
+    [],
+    snapshot([
+      {
+        id: "first.json",
+        driver,
+        email: "first@example.com",
+        workspaceId: "account-a",
+        usageLimits: failedLimits,
+      },
     ]),
   );
+  expect(failedWithoutPrevious[0]?.accounts[0]?.usageLimits).toEqual(failedLimits);
+
+  const good = snapshot([
+    {
+      id: "first.json",
+      driver,
+      email: "first@example.com",
+      workspaceId: "account-a",
+      models: ["gpt-5"],
+      usageLimits: goodLimits,
+    },
+  ]);
+  const kept = UsageLimitSources.keepLastGoodReadings(
+    good,
+    snapshot([
+      {
+        id: "first.json",
+        driver,
+        email: "first@example.com",
+        workspaceId: "account-a",
+        models: ["gpt-5.1"],
+        usageLimits: failedLimits,
+      },
+    ]),
+  );
+  expect(kept[0]?.accounts[0]?.usageLimits).toEqual(goodLimits);
+  expect(kept[0]?.accounts[0]?.models).toEqual(["gpt-5.1"]);
+
+  // The same auth file now holds another workspace, whose reading is unknown.
+  const swappedWorkspace = UsageLimitSources.keepLastGoodReadings(
+    good,
+    snapshot([
+      {
+        id: "first.json",
+        driver,
+        email: "first@example.com",
+        workspaceId: "account-b",
+        usageLimits: failedLimits,
+      },
+    ]),
+  );
+  expect(swappedWorkspace[0]?.accounts[0]?.usageLimits).toEqual(failedLimits);
+
+  // A file that lists no login cannot show whether the next one is the same.
+  const anonymousGood = snapshot([{ id: "first.json", driver, usageLimits: goodLimits }]);
+  const anonymousNext = UsageLimitSources.keepLastGoodReadings(
+    anonymousGood,
+    snapshot([{ id: "first.json", driver, usageLimits: failedLimits }]),
+  );
+  expect(anonymousNext[0]?.accounts[0]?.usageLimits).toEqual(failedLimits);
 });
 
 const NOW = Date.parse("2026-11-13T12:00:00.000Z");
