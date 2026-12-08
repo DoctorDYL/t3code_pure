@@ -1140,14 +1140,15 @@ const make = Effect.gen(function* () {
     const afterSequence = yield* orchestrator
       .getThreadEventSequence(input.threadId)
       .pipe(Effect.mapError(loadError));
-    const readWaitRecords = getProjectThreadRecords(
-      input,
-      waitSlices,
-      input.runId === undefined
-        ? undefined
-        : { runIds: [input.runId], includeRestartContinuations: true },
-    );
-    const target = yield* readWaitRecords;
+    const readWaitRecords = () =>
+      getProjectThreadRecords(
+        input,
+        waitSlices,
+        input.runId === undefined
+          ? undefined
+          : { runIds: [input.runId], includeRestartContinuations: true },
+      );
+    const target = yield* readWaitRecords();
     const runs = target.runs;
     const selectedRun =
       input.runId === undefined
@@ -1373,7 +1374,7 @@ const make = Effect.gen(function* () {
         : Stream.empty,
     ).pipe(
       Stream.mapEffect(() =>
-        readWaitRecords.pipe(
+        readWaitRecords().pipe(
           Effect.flatMap((current) => evaluate(current.runs, current.runtimeRequests)),
         ),
       ),
@@ -1386,7 +1387,7 @@ const make = Effect.gen(function* () {
     // The run may have reached a terminal status while the timeout was
     // winning the race; the final projection read decides what actually
     // happened, so only a still-active run counts as timed out.
-    const finalRecords = yield* readWaitRecords;
+    const finalRecords = yield* readWaitRecords();
     return settledResult(yield* evaluate(finalRecords.runs, finalRecords.runtimeRequests));
   });
 

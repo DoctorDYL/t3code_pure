@@ -988,11 +988,14 @@ it.effect(
                   )
                 : Stream.never,
             getThreadRecords: () =>
-              Effect.succeed({
-                thread: { id: threadId, projectId, deletedAt: null },
-                runs: [{ id: runId, status: "running", ordinal: 1 }],
-                runtimeRequests,
-              } as never),
+              Effect.sync(
+                () =>
+                  ({
+                    thread: { id: threadId, projectId, deletedAt: null },
+                    runs: [{ id: runId, status: "running", ordinal: 1 }],
+                    runtimeRequests,
+                  }) as never,
+              ),
           }),
         ),
         Layer.provide(ServerSettings.layerTest()),
