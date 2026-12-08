@@ -189,7 +189,7 @@ export interface CursorRuntimeAgentPolicy {
 
 export function cursorRuntimeAgentPolicy(
   runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy,
-  platform: NodeJS.Platform,
+  _platform: NodeJS.Platform,
 ): CursorRuntimeAgentPolicy {
   const sandboxPolicyType =
     typeof runtimePolicy.sandboxPolicy === "object" &&
@@ -204,11 +204,10 @@ export function cursorRuntimeAgentPolicy(
       : runtimePolicy.approvalPolicy !== "never";
   return {
     autoReview,
-    // The Windows SDK has no filesystem sandbox; omit the default only when
-    // Auto-review still gates execution. Explicit policies remain authoritative.
+    // Fail closed rather than running unsandboxed when filesystem isolation is required.
     sandboxEnabled:
       runtimePolicy.sandboxPolicy === undefined
-        ? runtimePolicy.runtimeMode !== "full-access" && !(platform === "win32" && autoReview)
+        ? runtimePolicy.runtimeMode !== "full-access"
         : sandboxPolicyType !== "dangerFullAccess",
   };
 }
@@ -1115,7 +1114,6 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
         } | null>(null);
         // A native resume's own run may stop before it checkpoints; the request is still in history.
         const resumedAgent = yield* Ref.make<string | null>(null);
-        const warnedUnsupportedSandbox = yield* Ref.make(false);
         const activeTurn = yield* Ref.make<ActiveCursorTurn | null>(null);
         // Background shells the agent left running, by the shell id Cursor gave it.
         const backgroundShells = new Map<
@@ -2806,16 +2804,12 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             threadId: openInput.threadId,
             mcpSession: yield* mcpSessions.read(openInput.threadId),
           });
-          if (
-            platform === "win32" &&
-            openInput.runtimePolicy.sandboxPolicy === undefined &&
-            openInput.runtimePolicy.runtimeMode !== "full-access" &&
-            options.local?.sandboxOptions?.enabled === false &&
-            !(yield* Ref.getAndSet(warnedUnsupportedSandbox, true))
-          ) {
-            yield* Effect.logWarning(
-              "Cursor cannot sandbox the filesystem on Windows; this thread runs without filesystem isolation.",
-            );
+          if (platform === "win32" && options.local?.sandboxOptions?.enabled === true) {
+            return yield* new ProviderAdapter.ProviderAdapterProtocolError({
+              driver: CursorAgentSdk.CURSOR_PROVIDER,
+              detail:
+                "Cursor cannot safely run restricted modes on Windows because the Cursor SDK lacks filesystem sandboxing and interactive command approvals on Windows. Switch this thread to Full access to run without filesystem isolation.",
+            });
           }
           const sdkSession = yield* runner
             .open({

@@ -80,6 +80,10 @@ import {
 } from "@t3tools/shared/toolActivity";
 import { isWorkspaceImagePreviewPath } from "@t3tools/shared/mediaPreview";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import {
+  classifyShellCommand,
+  extractShellCommandFromToolInput,
+} from "@t3tools/provider-core/server/commandSafety";
 import { makeAcpMcpOverAcpBridge, type AcpMcpOverAcpBridge } from "./mcpOverAcpBridge.ts";
 import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -104,6 +108,7 @@ import {
 } from "./runtimeModel.ts";
 import {
   acpClientExecuteDisposition,
+  acpDestructiveCommandReason,
   acpMcpToolApprovalElicitationDisposition,
   acpPermissionDisposition,
   type AcpPermissionDisposition,
@@ -6615,7 +6620,18 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           yield* closeTextStreams(context);
           const parsed = parsePermissionRequest(params);
-          const approvalOptions = flavor.approvalOptions?.(params);
+          const safetyReason = acpDestructiveCommandReason(params);
+          const flavorOptions = flavor.approvalOptions?.(params);
+          const approvalOptions =
+            safetyReason !== undefined
+              ? (flavorOptions?.filter(
+                  (option) =>
+                    option.decision !== "acceptForSession" && option.decision !== "acceptAlways",
+                ) ?? [
+                  { decision: "decline", label: "Decline" },
+                  { decision: "accept", label: "Approve" },
+                ])
+              : flavorOptions;
           const nativeRequestId = params.toolCall.toolCallId;
           const requestId = yield* idAllocator.allocate.runtimeRequest({
             driver,
@@ -6690,6 +6706,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             requestId,
             requestKind,
             ...(parsed.detail === undefined ? {} : { prompt: parsed.detail }),
+            ...(safetyReason === undefined ? {} : { reason: safetyReason }),
             ...(approvalOptions === undefined ? {} : { options: approvalOptions }),
           };
           yield* Ref.update(pendingRuntimeRequests, (current) => {
@@ -7430,25 +7447,31 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             ),
           );
 
-        const guardClientTerminalCreate = clientPolicyContext.pipe(
-          Effect.flatMap(({ policy, turnKey }) => {
-            const disposition = acpClientExecuteDisposition(policy);
-            if (
-              disposition === "allow" ||
-              (disposition === "ask" && clientPolicyGrants.allowsExecute(turnKey))
-            ) {
-              return Effect.void;
-            }
-            return denyClientRequest("terminal/create", disposition);
-          }),
-        );
+        const guardClientTerminalCreate = (request: EffectAcpSchema.CreateTerminalRequest) =>
+          clientPolicyContext.pipe(
+            Effect.flatMap(({ policy, turnKey }) => {
+              const command = extractShellCommandFromToolInput(request);
+              const disposition = acpClientExecuteDisposition(policy, command);
+              const isDestructive =
+                command !== undefined && classifyShellCommand(command).risk === "destructive";
+              if (
+                disposition === "allow" ||
+                (disposition === "ask" && clientPolicyGrants.allowsExecute(turnKey, isDestructive))
+              ) {
+                return Effect.void;
+              }
+              return denyClientRequest("terminal/create", disposition);
+            }),
+          );
 
         const wireAcpRuntimeTerminalHandlers = Effect.fnUntraced(function* (
           targetRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"],
         ) {
           if (clientTerminals === undefined) return;
           yield* targetRuntime.handleCreateTerminal((request) =>
-            guardClientTerminalCreate.pipe(Effect.andThen(clientTerminals.create(request))),
+            guardClientTerminalCreate(request).pipe(
+              Effect.andThen(clientTerminals.create(request)),
+            ),
           );
           yield* targetRuntime.handleTerminalOutput(clientTerminals.output);
           yield* targetRuntime.handleTerminalWaitForExit(clientTerminals.waitForExit);
@@ -7733,11 +7756,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               // A card that never offered "this session" (Kiro's, whose
               // allow_always saves a workspace rule) cannot be answered with
               // it by a stale client or a hand-made respond call.
+              const isDestructive = acpDestructiveCommandReason(params) !== undefined;
               const offeredOptions = flavor.approvalOptions?.(params);
               const decision =
                 answered === "acceptForSession" &&
-                offeredOptions !== undefined &&
-                !offeredOptions.some((option) => option.decision === "acceptForSession")
+                (isDestructive ||
+                  (offeredOptions !== undefined &&
+                    !offeredOptions.some((option) => option.decision === "acceptForSession")))
                   ? "accept"
                   : answered;
               if (decision === "accept" || decision === "acceptForSession") {
@@ -7745,6 +7770,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   toolKind: parsedPermission.kind,
                   scope: decision === "acceptForSession" ? "session" : "turn",
                   turnKey: String(context.providerTurnId),
+                  ...(isDestructive ? { destructive: true } : {}),
                 });
               }
               const response = (() => {

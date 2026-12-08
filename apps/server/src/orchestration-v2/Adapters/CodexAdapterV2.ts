@@ -166,6 +166,10 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import {
+  classifyShellCommand,
+  extractShellCommandFromToolInput,
+} from "@t3tools/provider-core/server/commandSafety";
 import { buildWorkspaceInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 
 const CODEX_PROVIDER = ProviderDriverKind.make("codex");
@@ -174,6 +178,33 @@ const CODEX_CAPACITY_MAX_RETRIES = 5;
 const CODEX_STOP_CONFIRM_TIMEOUT_MS = 10_000;
 export const CODEX_DRIVER_KIND = CODEX_PROVIDER;
 export const CODEX_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CODEX_DRIVER_KIND);
+
+const CODEX_NO_STANDING_GRANT_OPTIONS = [
+  { decision: "decline", label: "Decline" },
+  { decision: "accept", label: "Approve" },
+] satisfies ReadonlyArray<ProviderApprovalOption>;
+
+function codexDestructiveCommandSafetyReason(commandInput: unknown): string | undefined {
+  const command = extractShellCommandFromToolInput(commandInput);
+  if (command === undefined) return undefined;
+  const safety = classifyShellCommand(command);
+  return safety.risk === "destructive" ? safety.reason : undefined;
+}
+
+function applyCodexCommandApprovalDecision(
+  resolved: ProviderApprovalDecision,
+  allowance: Set<ProviderRequestKind>,
+  isDestructive: boolean,
+): ProviderApprovalDecision {
+  const effective =
+    isDestructive && (resolved === "acceptForSession" || resolved === "acceptAlways")
+      ? "accept"
+      : resolved;
+  if (!isDestructive && (effective === "acceptForSession" || effective === "acceptAlways")) {
+    allowance.add("command");
+  }
+  return effective;
+}
 
 type CodexFileChangeKinds = Readonly<
   Record<string, CodexSchema.V2ItemStartedNotification__PatchChangeKind>
@@ -6303,9 +6334,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload,
               );
             }
-            // T3's Full access policy is granular, under which Codex still asks before commands it
-            // deems dangerous. Managed-network asks enforce the user's allowlist, so they still ask.
+            const safetyReason = codexDestructiveCommandSafetyReason(payload.command);
+            const isDestructive = safetyReason !== undefined;
+            // Full access still asks when network approval is needed or the safety classifier flags the command.
             if (
+              !isDestructive &&
               context.input.runtimePolicy.runtimeMode === "full-access" &&
               context.input.runtimePolicy.approvalPolicy === undefined &&
               context.input.runtimePolicy.sandboxPolicy === undefined &&
@@ -6317,7 +6350,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
             }
             const allowance = sessionAllowance(payload.threadId, context);
-            if (allowance.has("command")) {
+            if (!isDestructive && allowance.has("command")) {
               return {
                 decision: "acceptForSession",
               } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
@@ -6330,7 +6363,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               nativeRequestId,
               requestKind: "command",
               prompt: codexCommandApprovalPrompt(payload) ?? null,
-              reason: payload.reason,
+              reason: payload.reason ?? safetyReason,
+              ...(isDestructive ? { options: CODEX_NO_STANDING_GRANT_OPTIONS } : {}),
             });
             const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
             yield* Ref.update(pendingRuntimeRequests, (current) => {
@@ -6368,11 +6402,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }),
               ),
             );
-            if (resolved === "acceptForSession" || resolved === "acceptAlways") {
-              allowance.add("command");
-            }
+            const effectiveResolved = applyCodexCommandApprovalDecision(
+              resolved,
+              allowance,
+              isDestructive,
+            );
             return {
-              decision: resolved === "acceptAlways" ? "acceptForSession" : resolved,
+              decision:
+                effectiveResolved === "acceptAlways" ? "acceptForSession" : effectiveResolved,
             } satisfies CodexSchema.CommandExecutionRequestApprovalResponse;
           }).pipe(Effect.orDie),
         );
@@ -6605,8 +6642,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload,
               );
             }
+            const safetyReason = codexDestructiveCommandSafetyReason(payload.command);
+            const isDestructive = safetyReason !== undefined;
             const allowance = sessionAllowance(payload.conversationId, context);
-            if (allowance.has("command")) {
+            if (!isDestructive && allowance.has("command")) {
               return {
                 decision: "approved_for_session",
               } satisfies CodexSchema.ExecCommandApprovalResponse;
@@ -6623,7 +6662,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   command: payload.command.join(" "),
                   cwd: payload.cwd,
                 }) ?? null,
-              reason: payload.reason,
+              reason: payload.reason ?? safetyReason,
+              ...(isDestructive ? { options: CODEX_NO_STANDING_GRANT_OPTIONS } : {}),
             });
             const decision = yield* Deferred.make<ProviderApprovalDecision, never>();
             yield* Ref.update(pendingRuntimeRequests, (current) => {
@@ -6661,11 +6701,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 }),
               ),
             );
-            if (resolved === "acceptForSession" || resolved === "acceptAlways") {
-              allowance.add("command");
-            }
+            const effectiveResolved = applyCodexCommandApprovalDecision(
+              resolved,
+              allowance,
+              isDestructive,
+            );
             return {
-              decision: approvalDecisionToLegacyReviewDecision(resolved),
+              decision: approvalDecisionToLegacyReviewDecision(effectiveResolved),
             } satisfies CodexSchema.ExecCommandApprovalResponse;
           }).pipe(Effect.orDie),
         );

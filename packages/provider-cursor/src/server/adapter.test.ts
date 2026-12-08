@@ -3147,7 +3147,7 @@ describe("CursorAdapterV2", () => {
         sandboxEnabled: true,
       },
     );
-    // Auto-review can gate Windows execution without the unsupported SDK sandbox.
+    // Restricted modes keep sandboxing enabled on Windows rather than silently downgrading.
     assert.deepEqual(
       cursorRuntimeAgentPolicy(
         {
@@ -3158,7 +3158,20 @@ describe("CursorAdapterV2", () => {
       ),
       {
         autoReview: true,
-        sandboxEnabled: false,
+        sandboxEnabled: true,
+      },
+    );
+    assert.deepEqual(
+      cursorRuntimeAgentPolicy(
+        {
+          ...base,
+          runtimeMode: "approval-required",
+        },
+        "win32",
+      ),
+      {
+        autoReview: true,
+        sandboxEnabled: true,
       },
     );
     assert.deepEqual(
@@ -3865,6 +3878,63 @@ describe("CursorAdapterV2", () => {
         Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
       ),
     ),
+  );
+
+  it.effect.each(["auto", "approval-required"] as const)(
+    "fails closed on Windows in %s mode instead of launching an unsandboxed session",
+    (runtimeMode) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const workspace = yield* fileSystem.makeTempDirectoryScoped({ prefix: "cursor-v2-win-" });
+        const instanceId = ProviderInstanceId.make("cursor");
+        const threadId = ThreadId.make(`cursor-win-${runtimeMode}`);
+        const modelSelection = { instanceId, model: "composer-2.5" };
+        let opened = 0;
+
+        const adapter = yield* makeCursorAdapterV2({
+          instanceId,
+          environment: { HOME: workspace },
+        }).pipe(
+          Effect.provideService(CursorAgentSdk.CursorAgentSdkRunner, {
+            assertComplete: Effect.void,
+            open: () => {
+              opened += 1;
+              return Effect.die(
+                "runner.open must not run when Windows sandbox gating fails closed",
+              );
+            },
+          }),
+          Effect.provide(TestProviderHost.layer({ cwd: workspace })),
+          Effect.provideService(HostProcess.Platform, "win32"),
+        );
+
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode,
+          interactionMode: "default",
+          cwd: workspace,
+        });
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make(`cursor-win-session-${runtimeMode}`),
+          modelSelection,
+          runtimePolicy,
+        });
+        const exit = yield* runtime
+          .ensureThread({
+            threadId,
+            modelSelection,
+            runtimePolicy,
+          })
+          .pipe(Effect.exit);
+
+        assert.isTrue(Exit.isFailure(exit));
+        assert.equal(opened, 0);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(NodeServices.layer, IdAllocator.layer, McpProviderSessions.layer),
+        ),
+      ),
   );
 
   it("preserves failed nested read calls when Cursor omits their path", () => {

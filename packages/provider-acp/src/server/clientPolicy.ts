@@ -1,5 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import type { RuntimeMode } from "@t3tools/contracts";
+import {
+  classifyShellCommand,
+  extractShellCommandFromToolInput,
+} from "@t3tools/provider-core/server/commandSafety";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -72,6 +76,7 @@ function acpCanonicalPathForContainment(path: string): string | undefined {
 interface AcpPolicyOperation {
   readonly kind: string | null | undefined;
   readonly locations: ReadonlyArray<{ readonly path: string }> | null | undefined;
+  readonly command?: string | undefined;
 }
 
 function acpPolicyRequiresApproval(runtimePolicy: AcpRuntimePolicy): boolean {
@@ -181,6 +186,18 @@ function acpOperationDisposition(
       ) {
         return "ask";
       }
+      if (runtimePolicy.runtimeMode === "auto" && runtimePolicy.approvalPolicy === undefined) {
+        if (toolKind === "delete") {
+          return "ask";
+        }
+        if (
+          (toolKind === "execute" || toolKind === "other") &&
+          operation.command !== undefined &&
+          classifyShellCommand(operation.command).risk === "destructive"
+        ) {
+          return "ask";
+        }
+      }
       return "allow";
     default:
       return "deny";
@@ -191,13 +208,44 @@ function isAcpMutationKind(toolKind: string): boolean {
   return toolKind === "edit" || toolKind === "delete" || toolKind === "move";
 }
 
+export function extractAcpPermissionCommand(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): string | undefined {
+  const fromRawInput = extractShellCommandFromToolInput(request.toolCall.rawInput);
+  if (fromRawInput !== undefined) {
+    return fromRawInput;
+  }
+  const toolKind = request.toolCall.kind ?? "other";
+  if (toolKind !== "execute" && toolKind !== "other") {
+    return undefined;
+  }
+  const title = request.toolCall.title?.trim();
+  if (!title) {
+    return undefined;
+  }
+  const backtickMatch = /`([^`]+)`/.exec(title);
+  const extracted = backtickMatch?.[1]?.trim();
+  return extracted && extracted.length > 0 ? extracted : title;
+}
+
+export function acpDestructiveCommandReason(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): string | undefined {
+  const command = extractAcpPermissionCommand(request);
+  if (command === undefined) return undefined;
+  const safety = classifyShellCommand(command);
+  return safety.risk === "destructive" ? safety.reason : undefined;
+}
+
 export function acpPermissionDisposition(
   runtimePolicy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
 ): AcpPermissionDisposition {
+  const command = extractAcpPermissionCommand(request);
   return acpOperationDisposition(runtimePolicy, {
     kind: request.toolCall.kind,
     locations: request.toolCall.locations,
+    ...(command === undefined ? {} : { command }),
   });
 }
 
@@ -219,8 +267,13 @@ export function acpMcpToolApprovalElicitationDisposition(
 
 export function acpClientExecuteDisposition(
   runtimePolicy: AcpRuntimePolicy,
+  command?: string,
 ): AcpPermissionDisposition {
-  return acpOperationDisposition(runtimePolicy, { kind: "execute", locations: undefined });
+  return acpOperationDisposition(runtimePolicy, {
+    kind: "execute",
+    locations: undefined,
+    ...(command === undefined ? {} : { command }),
+  });
 }
 
 export interface AcpApprovalGrantInput {
@@ -228,27 +281,36 @@ export interface AcpApprovalGrantInput {
   readonly toolKind: string;
   readonly scope: "session" | "turn";
   readonly turnKey: string;
+  readonly destructive?: boolean;
 }
 
 export interface AcpClientPolicyGrants {
   readonly recordApproval: (input: AcpApprovalGrantInput) => void;
-  readonly allowsExecute: (turnKey: string | null) => boolean;
+  readonly allowsExecute: (turnKey: string | null, destructive?: boolean) => boolean;
 }
 
 /** ACP cannot link commands to terminals; approved execute requests grant execution for the turn or accepted session. */
 export function makeAcpClientPolicyGrants(): AcpClientPolicyGrants {
   let sessionExecute = false;
   let turnExecute: string | null = null;
+  let destructiveTurnExecute: string | null = null;
   return {
     recordApproval: (input) => {
       // Other kinds also show as command cards, but approving them must not open terminals.
       if (input.toolKind !== "execute") return;
+      if (input.destructive) {
+        destructiveTurnExecute = input.turnKey;
+        return;
+      }
       if (input.scope === "session") {
         sessionExecute = true;
       } else {
         turnExecute = input.turnKey;
       }
     },
-    allowsExecute: (turnKey) => sessionExecute || (turnKey !== null && turnExecute === turnKey),
+    allowsExecute: (turnKey, destructive = false) =>
+      destructive
+        ? turnKey !== null && destructiveTurnExecute === turnKey
+        : sessionExecute || (turnKey !== null && turnExecute === turnKey),
   };
 }
