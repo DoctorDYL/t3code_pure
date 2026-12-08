@@ -987,9 +987,9 @@ function RightPanelTab(
   const title =
     sideChatShell === null
       ? props.title
-      : sideChatShell.lineage.sideChat === true
-        ? sideChatShell.title
-        : formatSubagentDisplayTitle(sideChatShell.title);
+      : sideChatShell.lineage.relationshipToParent === "subagent"
+        ? formatSubagentDisplayTitle(sideChatShell.title)
+        : sideChatShell.title;
   const sideChatState = sideChatTabState(sideChatShell);
   const content = (
     <>

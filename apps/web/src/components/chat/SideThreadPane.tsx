@@ -8,8 +8,9 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { AuthOrchestrationOperateScope, type ScopedThreadRef } from "@t3tools/contracts";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
+import { useNavigate } from "@tanstack/react-router";
 import { T, useGT } from "gt-react";
-import { Trash2Icon, XIcon } from "lucide-react";
+import { ArrowUpRightIcon, Trash2Icon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -29,6 +30,7 @@ import { useEnvironmentScope } from "../../state/session";
 import { useEnvironmentShellStatus } from "../../state/shell";
 import { threadEnvironment, useEnvironmentThread } from "../../state/threads";
 import {
+  buildThreadRouteParams,
   isThreadRouteSnapshotAuthoritative,
   resolveThreadRouteRenderState,
 } from "../../threadRoutes";
@@ -56,6 +58,7 @@ export default function SideThreadPane(props: {
   const { parentRef, surface } = props;
   const { threadId } = surface;
   const gt = useGT();
+  const navigate = useNavigate();
   const threadRef = scopeThreadRef(parentRef.environmentId, threadId);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the parent panel as host in the panel store, and closes this side chat's find with its pane
   useEffect(() => {
@@ -88,9 +91,16 @@ export default function SideThreadPane(props: {
   });
   const projection = useQuietThreadProjection(threadRef)?.projection;
   const thread = shell ?? projection?.thread ?? null;
-  // A tab opens for side chats and subagents only, so an unloaded one is still one of them.
-  const kind = sideThreadKindOf(thread) ?? "subagent";
-  const isSideChat = kind === "side-chat";
+  const sideKind = sideThreadKindOf(thread);
+  const isSideChat = sideKind === "side-chat";
+  const isPeerThread = thread !== null && sideKind === null;
+  const openFullThread = () => {
+    props.onClose();
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(threadRef),
+    });
+  };
   const canOperate = useEnvironmentScope(parentRef.environmentId, AuthOrchestrationOperateScope);
   const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const confirmThreadDelete = useClientSettings((settings) => settings.confirmThreadDelete);
@@ -146,10 +156,10 @@ export default function SideThreadPane(props: {
     thread === null
       ? isSideChat
         ? gt("Side chat")
-        : gt("Subagent")
-      : isSideChat
-        ? thread.title
-        : formatSubagentDisplayTitle(thread.title);
+        : gt("Thread")
+      : sideKind === "subagent"
+        ? formatSubagentDisplayTitle(thread.title)
+        : thread.title;
 
   return (
     <div
@@ -192,6 +202,22 @@ export default function SideThreadPane(props: {
             variant="ghost"
             size="icon-xs"
             aria-label={gt("Close side chat")}
+            onClick={props.onClose}
+          >
+            <XIcon />
+          </Button>
+        </div>
+      ) : isPeerThread ? (
+        <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border pr-1 pl-3">
+          <h2 className="min-w-0 flex-1 truncate text-xs font-medium">{title}</h2>
+          <Button variant="ghost" size="xs" onClick={openFullThread}>
+            <ArrowUpRightIcon />
+            <T>Open full</T>
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            aria-label={gt("Close split thread")}
             onClick={props.onClose}
           >
             <XIcon />

@@ -171,6 +171,7 @@ import {
   resolveActiveThreadRouteRef,
   resolveThreadRouteTarget,
 } from "../threadRoutes";
+import { useRightPanelStore } from "../rightPanelStore";
 import type { SidebarThreadSummary } from "../types";
 import { cn } from "~/lib/utils";
 import { ProjectEnvironmentBadge } from "./ProjectEnvironmentBadge";
@@ -2745,6 +2746,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 canShareWithGuestAtom(threadRef.environmentId),
               ),
               canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+              canOpenBeside:
+                routeThreadRef !== null &&
+                routeThreadRef.environmentId === threadRef.environmentId &&
+                routeThreadRef.threadId !== threadRef.threadId,
               canRename: !fromSearch,
               supports: {
                 settlement: configLoaded,
@@ -2779,6 +2784,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           return;
         }
         switch (clicked.value) {
+          case "open-beside":
+            if (
+              routeThreadRef !== null &&
+              routeThreadRef.environmentId === threadRef.environmentId &&
+              routeThreadRef.threadId !== threadRef.threadId
+            ) {
+              useRightPanelStore.getState().openThread(routeThreadRef, threadRef.threadId);
+            }
+            return;
           case "filter-by-project":
             if (threadProjectGroup) {
               setProjectScopeKeys(

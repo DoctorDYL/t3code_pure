@@ -88,4 +88,18 @@ describe("buildThreadActionMenuItems", () => {
     const items = buildThreadActionMenuItems({ ...baseState, canRename: false });
     expect(items.filter((item) => item.disabled).map((item) => item.id)).toEqual(["rename"]);
   });
+
+  it("includes open-beside when another thread is open on the main stage, even without operate scope", () => {
+    const items = buildThreadActionMenuItems({
+      ...baseState,
+      canOperate: false,
+      canOpenBeside: true,
+    });
+    const openBeside = items.find((item) => item.id === "open-beside");
+    expect(openBeside).toMatchObject({
+      id: "open-beside",
+      icon: "columns-2",
+    });
+    expect(openBeside?.disabled).toBeUndefined();
+  });
 });
