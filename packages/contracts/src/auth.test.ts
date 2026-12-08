@@ -2,10 +2,14 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
 import {
+  AuthAccessReadScope,
+  AuthAccessWriteScope,
+  AuthConnectClientScopes,
   AuthEnvironmentScopes,
   AuthEnvironmentScope,
   authScopeRequiredResponse,
   AuthGrantScopes,
+  AuthRelayConfigureScope,
   AuthStandardClientScopes,
   authScopeResponse,
   AuthSessionState,
@@ -21,6 +25,15 @@ describe("authorization grants", () => {
 
     expect(() => decodeAuthGrantScopes(["review:write"])).toThrow();
     expect(AuthStandardClientScopes).not.toContain("review:write");
+  });
+
+  it("keeps host-admin scopes out of remote T3 Connect client grants", () => {
+    expect(AuthConnectClientScopes).not.toContain(AuthAccessWriteScope);
+    expect(AuthConnectClientScopes).not.toContain(AuthRelayConfigureScope);
+    expect(AuthConnectClientScopes).toContain(AuthAccessReadScope);
+    expect(AuthConnectClientScopes).toEqual(
+      AuthStandardClientScopes.filter((scope) => scope !== AuthAccessWriteScope),
+    );
   });
 
   // Keep the pre-granular vocabulary frozen to expose compatibility regressions.

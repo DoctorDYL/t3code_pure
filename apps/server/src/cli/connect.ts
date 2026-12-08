@@ -1,5 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
+  AuthAccessWriteScope,
   AuthRelayReadScope,
   AuthRelayWriteScope,
   type EnvironmentConnectReachability,
@@ -23,7 +24,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as References from "effect/References";
-import { Command, Flag, GlobalFlag, Prompt } from "effect/cli";
+import * as Schema from "effect/Schema";
+import { Argument, Command, Flag, GlobalFlag, Prompt } from "effect/cli";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -815,6 +817,47 @@ const connectPublishCommand = Command.make("publish", {
   ),
 );
 
+const connectApproveCommand = Command.make("approve", {
+  ...projectLocationFlags,
+  code: Argument.String("code").pipe(
+    Argument.withDescription("The code the device shows, such as `K7QM-2XFD`."),
+  ),
+}).pipe(
+  Command.withDescription("Approve the waiting T3 Connect device that shows this code."),
+  Command.withHandler((flags) =>
+    runCloudCommand(
+      flags,
+      Effect.gen(function* () {
+        const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
+        const [pairingLinkId, ...others] = yield* environmentAuth.connectRequestsShowingCode(
+          flags.code,
+        );
+        if (others.length > 0) {
+          yield* Console.log(
+            `More than one waiting device shows ${flags.code}; approve it from a local client.\n`,
+          );
+          return;
+        }
+        const approved =
+          pairingLinkId !== undefined &&
+          (yield* RunningServer.changeState({
+            scopes: [AuthAccessWriteScope],
+            viaServer: (client) =>
+              client.auth
+                .approveConnectDevice({ headers: {}, payload: { pairingLinkId } })
+                .pipe(Effect.map((result) => result.approved)),
+            locally: environmentAuth.approveConnectDevice(pairingLinkId),
+          }));
+        yield* Console.log(
+          approved
+            ? `Approved ${flags.code}. The device connects on its next try.\n`
+            : `No device waiting for approval shows ${flags.code}.\n`,
+        );
+      }),
+    ),
+  ),
+);
+
 const connectUnlinkCommand = Command.make("unlink", {
   ...projectLocationFlags,
 }).pipe(
@@ -837,6 +880,7 @@ const connectLogoutCommand = Command.make("logout", {
 export const connectSubcommands = [
   connectLoginCommand,
   connectLinkCommand,
+  connectApproveCommand,
   connectPublishCommand,
   connectStatusCommand,
   connectUnlinkCommand,

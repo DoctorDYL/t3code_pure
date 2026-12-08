@@ -3,6 +3,12 @@ import * as NodeHttp from "node:http";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import {
+  AuthAccessWriteScope,
+  AuthConnectClientScopes,
+  connectDeviceVerificationCode,
+} from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as RelayClient from "@t3tools/shared/relayClient";
 import { assert, it } from "@effect/vitest";
@@ -15,7 +21,9 @@ import * as Option from "effect/Option";
 import * as TestConsole from "effect/testing/TestConsole";
 import { Command } from "effect/cli";
 
+import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import { makeCli } from "../binCli.ts";
+import * as ServerConfig from "../config.ts";
 import { CLOUD_CLI_DESIRED_LINK_SECRET } from "../cloud/CliState.ts";
 import {
   CLOUD_ENDPOINT_RUNTIME_CONFIG,
@@ -196,6 +204,241 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
         assert.include(printed, "T3 Connect is disabled locally.");
         assert.notInclude(warnings.join("\n"), "cloudflared process");
       }),
+    );
+  },
+);
+
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))(
+  "t3 connect approve",
+  (it) => {
+    const withBaseDirAuth = <A, E>(
+      baseDir: string,
+      run: (auth: EnvironmentAuth.EnvironmentAuth["Service"]) => Effect.Effect<A, E>,
+    ) =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.deriveServerPaths(baseDir, undefined, {
+          baseDirIsExplicit: true,
+        });
+        yield* ServerConfig.ensureServerDirectories(config);
+        const serverConfig = {
+          logLevel: "Error",
+          traceMinLevel: "Error",
+          traceTimingEnabled: false,
+          traceBatchWindowMs: 1_000,
+          traceMaxBytes: 1024 * 1024,
+          traceMaxFiles: 1,
+          otlpTracesUrl: undefined,
+          otlpMetricsUrl: undefined,
+          otlpLogsUrl: undefined,
+          otlpTracesExport: { protocol: "http/json", headers: undefined, exportIntervalMs: 10_000 },
+          otlpMetricsExport: {
+            protocol: "http/json",
+            headers: undefined,
+            exportIntervalMs: 10_000,
+          },
+          otlpLogsExport: { protocol: "http/json", headers: undefined, exportIntervalMs: 10_000 },
+          otelEnvironment: {
+            serviceName: "t3-test",
+            tracesEndpoint: undefined,
+            metricsEndpoint: undefined,
+            logsEndpoint: undefined,
+            headers: undefined,
+            protocol: "http/json",
+            disabled: true,
+          },
+          mode: "web",
+          port: 3773,
+          cwd: baseDir,
+          baseDir,
+          ...config,
+          host: "127.0.0.1",
+          staticDir: undefined,
+          devUrl: undefined,
+          devAllowedOrigins: [],
+          noBrowser: true,
+          startupPresentation: "headless",
+          desktopBootstrapToken: undefined,
+          desktopTelemetryFd: undefined,
+          desktopTelemetryControlFd: undefined,
+          desktopBrowserFd: undefined,
+          desktopBrowserControlFd: undefined,
+          resourceMonitorPath: undefined,
+          autoBootstrapProjectFromCwd: false,
+          logWebSocketEvents: false,
+          tailscaleServeEnabled: false,
+          tailscaleServePort: 443,
+        } satisfies ServerConfig.ServerConfig["Service"];
+        return yield* Effect.gen(function* () {
+          const auth = yield* EnvironmentAuth.EnvironmentAuth;
+          return yield* run(auth);
+        }).pipe(
+          Effect.provide(
+            EnvironmentAuth.layerRuntime.pipe(Layer.provideMerge(ServerConfig.layer(serverConfig))),
+          ),
+        );
+      });
+
+    it.effect("approves a waiting Connect device locally when no server is running", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-connect-approve-local-" });
+        const proofKeyThumbprint = "Kq3vZ8sYbTn0eW1pLr5uXc7dHf9gJm2aQs4tVw6yBzE";
+        const verificationCode = connectDeviceVerificationCode(proofKeyThumbprint);
+        const credential = yield* withBaseDirAuth(baseDir, (auth) =>
+          Effect.gen(function* () {
+            const issued = yield* auth.issueConnectCredential({
+              proofKeyThumbprint,
+              requireApproval: true,
+            });
+            const pendingError = yield* auth
+              .exchangeBootstrapCredentialForAccessToken(
+                issued.credential,
+                undefined,
+                { deviceType: "mobile" },
+                { proofKeyThumbprint },
+              )
+              .pipe(Effect.flip);
+            assert.equal(pendingError._tag, "ServerAuthConnectApprovalPendingError");
+            return issued.credential;
+          }),
+        );
+
+        // Accepts lowercase and dashless code input.
+        const rawCode = verificationCode.toLowerCase().replace("-", "");
+        yield* Command.runWith(makeCli({ cloudEnabled: true }), { version: "0.0.0" })([
+          "connect",
+          "approve",
+          rawCode,
+          "--base-dir",
+          baseDir,
+        ]);
+
+        const printed = (yield* TestConsole.logLines).join("\n");
+        assert.include(printed, `Approved ${rawCode}.`);
+
+        // Device can now redeem its credential and receives AuthConnectClientScopes (no access:write).
+        const token = yield* withBaseDirAuth(baseDir, (auth) =>
+          auth.exchangeBootstrapCredentialForAccessToken(
+            credential,
+            undefined,
+            { deviceType: "mobile" },
+            { proofKeyThumbprint },
+          ),
+        );
+        const scopes = token.scope.split(" ");
+        assert.deepEqual(scopes, [...AuthConnectClientScopes]);
+        assert.notInclude(scopes, AuthAccessWriteScope);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+            Layer.fresh(TestConsole.layer),
+          ),
+        ),
+      ),
+    );
+
+    it.effect("routes approval through a running host server when one is live", () =>
+      Effect.gen(function* () {
+        const requests: Array<{ readonly url: string; readonly body: string }> = [];
+        const server = yield* Effect.acquireRelease(
+          Effect.callback<NodeHttp.Server>((resume) => {
+            const listening = NodeHttp.createServer((request, response) => {
+              let body = "";
+              request.on("data", (chunk) => {
+                body += String(chunk);
+              });
+              request.on("end", () => {
+                requests.push({ url: `${request.method} ${request.url}`, body });
+                response.writeHead(200, { "content-type": "application/json" });
+                response.end(JSON.stringify({ approved: true }));
+              });
+            });
+            listening.listen(0, "127.0.0.1", () => resume(Effect.succeed(listening)));
+          }),
+          (listening) => Effect.sync(() => listening.close()),
+        );
+        const address = server.address();
+        if (address === null || typeof address === "string") {
+          return yield* Effect.die(new Error("Expected a TCP address"));
+        }
+
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-connect-approve-live-" });
+        const proofKeyThumbprint = "Xy9kP2mNcVb4rT7qWs0eDf6gHj8lAz1cBn3mQp5uRvE";
+        const verificationCode = connectDeviceVerificationCode(proofKeyThumbprint);
+        const pairingLinkId = yield* withBaseDirAuth(baseDir, (auth) =>
+          Effect.gen(function* () {
+            yield* auth.issueConnectCredential({
+              proofKeyThumbprint,
+              requireApproval: true,
+            });
+            const [id] = yield* auth.connectRequestsShowingCode(verificationCode);
+            return id!;
+          }),
+        );
+        const state = yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: address.port,
+        });
+        yield* persistServerRuntimeState({
+          path: `${baseDir}/userdata/server-runtime.json`,
+          state: { ...state, pid: process.pid },
+        });
+
+        yield* Command.runWith(makeCli({ cloudEnabled: true }), { version: "0.0.0" })([
+          "connect",
+          "approve",
+          verificationCode,
+          "--base-dir",
+          baseDir,
+        ]);
+
+        assert.deepEqual(requests, [
+          {
+            url: "POST /api/auth/connect-devices/approve",
+            body: JSON.stringify({ pairingLinkId }),
+          },
+        ]);
+        assert.include((yield* TestConsole.logLines).join("\n"), `Approved ${verificationCode}.`);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+            Layer.fresh(TestConsole.layer),
+          ),
+        ),
+      ),
+    );
+
+    it.effect("reports when no waiting device matches the provided code", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-connect-approve-miss-" });
+
+        yield* Command.runWith(makeCli({ cloudEnabled: true }), { version: "0.0.0" })([
+          "connect",
+          "approve",
+          "ZZZZ-ZZZZ",
+          "--base-dir",
+          baseDir,
+        ]);
+
+        assert.include(
+          (yield* TestConsole.logLines).join("\n"),
+          "No device waiting for approval shows ZZZZ-ZZZZ.",
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+            Layer.fresh(TestConsole.layer),
+          ),
+        ),
+      ),
     );
   },
 );
