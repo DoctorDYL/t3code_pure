@@ -8,6 +8,7 @@ import {
   ProviderInstanceEnvironment,
   ProviderInstanceId,
 } from "./providerInstance.ts";
+import { DEFAULT_RUNTIME_MODE, type RuntimeMode } from "./providerPolicy.ts";
 import {
   ClientSettingsSchema,
   ClaudeSettings,
@@ -353,4 +354,19 @@ describe("requireConnectDeviceApproval", () => {
       decodeServerSettings({ requireConnectDeviceApproval: false }).requireConnectDeviceApproval,
     ).toBe(false);
   });
+});
+
+describe("defaultRuntimeMode", () => {
+  it("defaults new installs to approval-required", () => {
+    expect(DEFAULT_RUNTIME_MODE).toBe("approval-required");
+    expect(DEFAULT_SERVER_SETTINGS.defaultRuntimeMode).toBe("approval-required");
+    expect(decodeServerSettings({}).defaultRuntimeMode).toBe("approval-required");
+  });
+
+  it.each(["full-access", "auto", "auto-accept-edits", "approval-required"] as const)(
+    "preserves explicit persisted defaultRuntimeMode %s",
+    (mode: RuntimeMode) => {
+      expect(decodeServerSettings({ defaultRuntimeMode: mode }).defaultRuntimeMode).toBe(mode);
+    },
+  );
 });

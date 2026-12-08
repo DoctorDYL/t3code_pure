@@ -93,6 +93,10 @@ import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as LaunchedChild from "../../process/launchedChild.ts";
 import * as ProviderProcesses from "../../process/providerProcesses.ts";
 import * as SpawnWorker from "../../process/SpawnWorker.ts";
+import {
+  classifyShellCommand,
+  extractShellCommandFromToolInput,
+} from "@t3tools/provider-core/server/commandSafety";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { applyClaudePromptEffortPrefix } from "@t3tools/shared/model";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
@@ -2720,6 +2724,7 @@ export function makeClaudeQueryOptions(input: {
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
   readonly onElicitation?: ClaudeQueryOptions["onElicitation"];
   readonly onStop?: HookCallback;
+  readonly onPreToolUse?: HookCallback;
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly appendSystemPromptFileText?: string;
@@ -2885,13 +2890,16 @@ export function makeClaudeQueryOptions(input: {
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
-    ...(deviceInstructions || input.onStop !== undefined
+    ...(deviceInstructions || input.onStop !== undefined || input.onPreToolUse !== undefined
       ? {
           hooks: {
             ...(deviceInstructions
               ? { SubagentStart: [{ hooks: [subagentDeviceInstructions] }] }
               : {}),
             ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
+            ...(input.onPreToolUse === undefined
+              ? {}
+              : { PreToolUse: [{ matcher: "Bash", hooks: [input.onPreToolUse] }] }),
           },
         }
       : {}),
@@ -4082,14 +4090,14 @@ export function claudeRuntimeQueryPolicyForRuntimePolicy(
     readOnlyTools !== undefined && readOnlyPolicyAllowsGlobalReads(runtimePolicy)
       ? readOnlyTools
       : undefined;
-  // acceptEdits approves edits before the callback; the callback must ask for everything else.
-  // Auto sends back what its review leaves open, and every tool where Claude cannot run in Auto.
+  // acceptEdits approves edits before the callback; auto keeps canUseTool wired for destructive commands.
   const installPermissionCallback =
     downgraded ||
     permissionMode === "auto" ||
     (runtimePolicy.approvalPolicy === undefined
       ? runtimePolicy.runtimeMode === "approval-required" ||
-        runtimePolicy.runtimeMode === "auto-accept-edits"
+        runtimePolicy.runtimeMode === "auto-accept-edits" ||
+        runtimePolicy.runtimeMode === "auto"
       : runtimePolicy.approvalPolicy !== "never");
 
   if (permissionMode === "plan") {
@@ -4328,10 +4336,26 @@ export function claudeAutoModeUnavailableNotice(
   }
 }
 
+function destructiveClaudeBashDecision(toolName: string, toolInput: unknown) {
+  if (toolName !== "Bash") return undefined;
+  const command = extractShellCommandFromToolInput(toolInput);
+  if (command === undefined) return undefined;
+  const decision = classifyShellCommand(command);
+  return decision.risk === "destructive" ? decision : undefined;
+}
+
 function requiresClaudeApproval(context: ActiveClaudeTurnContext): boolean {
   // CLI-forwarded requests need a person's decision even under bypass (ask rules,
-  // safety checks, or settings fallback). Do not wait for queued init/status updates.
+  // safety checks, or settings fallback). Non-downgraded auto runs safe tools unless
+  // the destructive command gate escalates them.
   const policy = context.queryPolicy;
+  if (
+    policy.permissionMode === "auto" &&
+    context.input.runtimePolicy.runtimeMode === "auto" &&
+    context.input.runtimePolicy.approvalPolicy === undefined
+  ) {
+    return false;
+  }
   return policy.installPermissionCallback || policy.permissionMode === "bypassPermissions";
 }
 
@@ -14135,6 +14159,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
           const nativeRequestId = callbackOptions.toolUseID;
           const nativeToolInput = claudeNativeToolInputFromRecord(toolInput);
+          const destructiveBash =
+            context.input.runtimePolicy.approvalPolicy === "never"
+              ? undefined
+              : destructiveClaudeBashDecision(toolName, toolInput);
           const heldForEcho = context.heldRootFrames.length > 0;
           const startToolCall = toolName !== "Agent" && options?.startToolCall !== false;
           if (toolName === "Agent") {
@@ -14159,7 +14187,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (
             heldForEcho &&
             toolName !== "ExitPlanMode" &&
-            (toolName === "AskUserQuestion" || requiresClaudeApproval(context))
+            (toolName === "AskUserQuestion" ||
+              requiresClaudeApproval(context) ||
+              destructiveBash !== undefined)
           ) {
             // The SDK blocks prompt echoes on permission answers; release held output except for ExitPlanMode.
             yield* releaseHeldRootFrames(context);
@@ -14276,7 +14306,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             } satisfies PermissionResult;
           }
 
-          if (!requiresClaudeApproval(context)) {
+          if (!requiresClaudeApproval(context) && destructiveBash === undefined) {
             return {
               behavior: "allow",
               updatedInput: toolInput,
@@ -14315,6 +14345,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             callbackOptions.description ??
             callbackOptions.decisionReason ??
             summarizeClaudeToolRequest(toolName, nativeToolInput);
+          const presentationOptions =
+            destructiveBash === undefined
+              ? callbackOptions
+              : {
+                  ...callbackOptions,
+                  decisionReason:
+                    safetyReason.length > 0
+                      ? callbackOptions.decisionReason
+                      : destructiveBash.reason,
+                  suppressAlwaysAllowRule: true,
+                };
           const artifacts = yield* buildApprovalRequestArtifacts({
             context,
             nativeItemId: nativeRequestId,
@@ -14324,7 +14365,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             presentation: claudeApprovalPresentation({
               permissionMode: context.queryPolicy.permissionMode,
               prompt,
-              callbackOptions,
+              callbackOptions: presentationOptions,
             }),
           });
           const decision = yield* Deferred.make<ClaudeApprovalResponse, never>();
@@ -14375,6 +14416,10 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           return permissionResultFromDecision({
             toolName,
             ...resolvedDecision,
+            decision:
+              destructiveBash !== undefined && resolvedDecision.decision === "acceptForSession"
+                ? "accept"
+                : resolvedDecision.decision,
             toolInput,
             toolUseID: callbackOptions.toolUseID,
             managedCeiling: context.input.runtimePolicy.maxRuntimeMode !== undefined,
@@ -14868,6 +14913,36 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 return pendingWake !== undefined && (yield* pendingWake) ? { continue: false } : {};
               }),
             );
+          const onPreToolUse: HookCallback = (hookInput) =>
+            runPromise(
+              Effect.gen(function* () {
+                if (hookInput.hook_event_name !== "PreToolUse" || hookInput.tool_name !== "Bash") {
+                  return {};
+                }
+                const context = yield* Ref.get(activeTurn);
+                if (
+                  context === null ||
+                  context.input.runtimePolicy.runtimeMode !== "auto" ||
+                  context.input.runtimePolicy.approvalPolicy === "never"
+                ) {
+                  return {};
+                }
+                const safety = destructiveClaudeBashDecision(
+                  hookInput.tool_name,
+                  hookInput.tool_input,
+                );
+                if (safety === undefined) {
+                  return {};
+                }
+                return {
+                  hookSpecificOutput: {
+                    hookEventName: "PreToolUse" as const,
+                    permissionDecision: "ask" as const,
+                    permissionDecisionReason: safety.reason,
+                  },
+                };
+              }),
+            );
           const mcpOverrides = claudeMcpQueryOverrides({
             mcpSession,
             readOnlySandbox:
@@ -15151,6 +15226,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             onUserDialog,
             onElicitation,
             onStop,
+            onPreToolUse,
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),

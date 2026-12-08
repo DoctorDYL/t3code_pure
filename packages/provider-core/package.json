@@ -31,6 +31,10 @@
       "types": "./src/server/collectStreamText.ts",
       "import": "./src/server/collectStreamText.ts"
     },
+    "./server/commandSafety": {
+      "types": "./src/server/commandSafety.ts",
+      "import": "./src/server/commandSafety.ts"
+    },
     "./server/driver": {
       "types": "./src/server/driver.ts",
       "import": "./src/server/driver.ts"

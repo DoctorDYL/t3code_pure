@@ -4621,6 +4621,126 @@ describe("ClaudeAdapterV2 background wake turns", () => {
       ),
     );
 
+    it.effect(
+      "keeps auto mode non-blocking for safe Bash commands while escalating destructive ones",
+      () =>
+        Effect.gen(function* () {
+          const harness = yield* makeWakeHarnessWithOptions({
+            close: Queue.shutdown,
+            freshQueueOnReopen: true,
+          });
+          const now = yield* DateTime.now;
+          yield* harness.runtime.startTurn(
+            makeClaudeTestTurnInput({
+              threadId: harness.threadId,
+              providerThread: harness.providerThread,
+              now,
+              attemptId: RunAttemptId.make("attempt-auto-safety"),
+              text: "Inspect status then force-push or wipe.",
+              attachments: [],
+              runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+                runtimeMode: "auto",
+                interactionMode: "default",
+                cwd: "/workspace",
+              }),
+            }),
+          );
+          const openedOptions = harness.getOpenedOptions()!;
+          assert.equal(openedOptions.permissionMode, "auto");
+
+          const safeResult = yield* Effect.promise(() =>
+            openedOptions.canUseTool!(
+              "Bash",
+              { command: "git status" },
+              {
+                signal: new AbortController().signal,
+                toolUseID: "auto-safe-git-status",
+                requestId: "request-auto-safe-git-status",
+              },
+            ),
+          );
+          assert.equal(safeResult.behavior, "allow");
+
+          for (const [id, command] of [
+            ["auto-force-push", "git push --force origin main"],
+            ["auto-rm-rf", "rm -rf ./src"],
+          ] as const) {
+            const hookResults = yield* Effect.promise(() =>
+              Promise.all(
+                (openedOptions.hooks?.PreToolUse ?? []).flatMap((matcher) =>
+                  matcher.hooks.map((hook) =>
+                    hook(
+                      {
+                        hook_event_name: "PreToolUse",
+                        tool_name: "Bash",
+                        tool_input: { command },
+                        tool_use_id: id,
+                        session_id: WAKE_NATIVE_SESSION,
+                        transcript_path: "/transcript.jsonl",
+                        cwd: "/workspace",
+                      },
+                      id,
+                      { signal: new AbortController().signal },
+                    ),
+                  ),
+                ),
+              ),
+            );
+            assert.equal(
+              hookResults.some(
+                (entry) =>
+                  "hookSpecificOutput" in entry &&
+                  entry.hookSpecificOutput?.hookEventName === "PreToolUse" &&
+                  entry.hookSpecificOutput.permissionDecision === "ask",
+              ),
+              true,
+            );
+
+            const decision = yield* Effect.promise(() =>
+              openedOptions.canUseTool!(
+                "Bash",
+                { command },
+                {
+                  signal: new AbortController().signal,
+                  toolUseID: id,
+                  requestId: `request-${id}`,
+                },
+              ),
+            ).pipe(Effect.forkScoped);
+            const first = yield* Effect.raceFirst(
+              Queue.take(harness.runtimeRequestReceipts).pipe(
+                Effect.map((event) => ({ type: "request", event }) as const),
+              ),
+              Fiber.join(decision).pipe(
+                Effect.map((result) => ({ type: "decision", result }) as const),
+              ),
+            );
+            assert.equal(first.type, "request", `${command} must ask in auto mode`);
+            if (first.type !== "request") return;
+            assert.equal(first.event.runtimeRequest.kind, "command");
+            yield* harness.runtime.respondToRuntimeRequest({
+              requestId: first.event.runtimeRequest.id,
+              decision: "decline",
+            });
+            assert.equal((yield* Fiber.join(decision))?.behavior, "deny");
+          }
+
+          yield* harness.offerAndWait(
+            makeResultFrame({ uuid: "auto-safety-result", result: "Done." }),
+          );
+          yield* Queue.take(harness.terminalReceipts);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              IdAllocator.layer,
+              McpProviderSessions.layer,
+              NodeServices.layer,
+              NodeCrypto.layer,
+            ),
+          ),
+        ),
+    );
+
     // regression: #21806 bypass policy reads the custom home and project, never ambient ~/.claude
     it.effect(
       "combines a normalized custom home with project policy without reading the ambient user tier",

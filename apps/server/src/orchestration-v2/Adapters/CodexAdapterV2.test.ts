@@ -675,7 +675,7 @@ function codexReplayPreamble(input: {
   readonly interactionMode?: "plan" | "default";
   readonly turnPolicy?: Pick<
     typeof CodexClient.V2TurnStartParams.Type,
-    "approvalPolicy" | "sandboxPolicy"
+    "approvalPolicy" | "approvalsReviewer" | "sandboxPolicy"
   >;
 }): Array<CodexReplay.CodexAppServerReplayEntry> {
   return [
@@ -2019,93 +2019,242 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   );
 
   it.effect.each([
-    { name: "dangerous command", networkApprovalContext: undefined, asks: false },
+    {
+      name: "safe command",
+      command: "/bin/bash -lc 'git status'",
+      networkApprovalContext: undefined,
+      asks: false,
+    },
+    {
+      name: "destructive command",
+      command: "/bin/bash -lc 'rm -rf ./node_modules'",
+      networkApprovalContext: undefined,
+      asks: true,
+    },
     {
       name: "managed-network command",
+      command: "/bin/bash -lc 'curl https://example.com'",
       networkApprovalContext: { host: "example.com", protocol: "https" },
       asks: true,
     },
-  ] as const)("full access asks about a $name: $asks", ({ networkApprovalContext, asks }) =>
-    Effect.gen(function* () {
-      const nativeThreadId = "command-approval-thread";
-      const nativeTurnId = "command-approval-turn";
-      const prompt = "Clean node_modules.";
-      const pending = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
-      const harness = yield* makeCodexReplayHarness(
-        makeCodexReplayTranscript({
-          scenario: "full-access-command-approval",
-          entries: [
-            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+  ] as const)(
+    "full access asks about a $name: $asks",
+    ({ command, networkApprovalContext, asks }) =>
+      Effect.gen(function* () {
+        const nativeThreadId = "command-approval-thread";
+        const nativeTurnId = "command-approval-turn";
+        const prompt = "Clean node_modules.";
+        const pending = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario: "full-access-command-approval",
+            entries: [
+              ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 0,
+                  method: "item/commandExecution/requestApproval",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    itemId: "exec-rm",
+                    command,
+                    startedAtMs: 0,
+                    ...(networkApprovalContext === undefined ? {} : { networkApprovalContext }),
+                  },
+                },
+              },
+              ...(asks
+                ? []
+                : ([
+                    { type: "expect_outbound", frame: { id: 0, result: { decision: "accept" } } },
+                    {
+                      type: "emit_inbound",
+                      frame: {
+                        method: "turn/completed",
+                        params: {
+                          threadId: nativeThreadId,
+                          turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                        },
+                      },
+                    },
+                  ] as const)),
+            ],
+          }),
+          (event) =>
+            event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
+              ? Queue.offer(pending, event.runtimeRequest)
+              : Effect.void,
+        );
+        const turnInput = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("command-approval-attempt"),
+          text: prompt,
+        });
+        yield* harness.runtime.startTurn({
+          ...turnInput,
+          runtimePolicy: { ...turnInput.runtimePolicy, runtimeMode: "full-access" },
+        });
+        const request = yield* Effect.raceFirst(
+          harness.firstTerminal.pipe(Effect.as(undefined)),
+          Queue.take(pending),
+        );
+        assert.equal(request?.kind, asks ? "command" : undefined);
+        if (!asks) {
+          assert.deepEqual(
+            harness.terminalEvents().map((event) => event.status),
+            ["completed"],
+          );
+        }
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "escalates destructive commands in auto mode even when session allowance covers safe commands",
+    () =>
+      Effect.gen(function* () {
+        const nativeThreadId = "auto-destructive-thread";
+        const nativeTurnId = "auto-destructive-turn";
+        const prompt = "Check status, push force, and remove src.";
+        const approvalItem = (id: number, itemId: string, command: string, decision: string) =>
+          [
             {
               type: "emit_inbound",
+              label: `${itemId} approval`,
               frame: {
-                id: 0,
+                id,
                 method: "item/commandExecution/requestApproval",
                 params: {
                   threadId: nativeThreadId,
                   turnId: nativeTurnId,
-                  itemId: "exec-rm",
-                  command: "/bin/bash -lc 'rm -rf ./node_modules'",
-                  startedAtMs: 0,
-                  ...(networkApprovalContext === undefined ? {} : { networkApprovalContext }),
+                  itemId,
+                  command,
+                  startedAtMs: 1782622441000,
                 },
               },
             },
-            ...(asks
-              ? []
-              : ([
-                  { type: "expect_outbound", frame: { id: 0, result: { decision: "accept" } } },
-                  {
-                    type: "emit_inbound",
-                    frame: {
-                      method: "turn/completed",
-                      params: {
-                        threadId: nativeThreadId,
-                        turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
-                      },
-                    },
-                  },
-                ] as const)),
+            {
+              type: "expect_outbound",
+              label: `${itemId} decision`,
+              frame: { id, result: { decision } },
+            },
+          ] as const;
+
+        const transcript = makeCodexReplayTranscript({
+          scenario: "codex-auto-destructive-command-gate",
+          entries: [
+            ...codexReplayPreamble({
+              nativeThreadId,
+              nativeTurnId,
+              prompt,
+              turnPolicy: {
+                approvalPolicy: "on-request",
+                approvalsReviewer: "auto_review",
+                sandboxPolicy: { type: "workspaceWrite" },
+              },
+            }),
+            ...approvalItem(200, "safe-1", "git status", "acceptForSession"),
+            ...approvalItem(201, "safe-2", "ls -la", "acceptForSession"),
+            ...approvalItem(202, "danger-push", "git push --force origin main", "decline"),
+            ...approvalItem(203, "danger-rm", "rm -rf ./src", "decline"),
+            {
+              type: "emit_inbound",
+              frame: {
+                method: "turn/completed",
+                params: {
+                  threadId: nativeThreadId,
+                  turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                },
+              },
+            },
           ],
-        }),
-        (event) =>
-          event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
-            ? Queue.offer(pending, event.runtimeRequest)
-            : Effect.void,
-      );
-      const turnInput = makeCodexTestTurnInput({
-        threadId: harness.threadId,
-        providerThread: harness.providerThread,
-        now: yield* DateTime.now,
-        attemptId: RunAttemptId.make("command-approval-attempt"),
-        text: prompt,
-      });
-      yield* harness.runtime.startTurn({
-        ...turnInput,
-        runtimePolicy: { ...turnInput.runtimePolicy, runtimeMode: "full-access" },
-      });
-      const request = yield* Effect.raceFirst(
-        harness.firstTerminal.pipe(Effect.as(undefined)),
-        Queue.take(pending),
-      );
-      assert.equal(request?.kind, asks ? "command" : undefined);
-      if (!asks) {
-        assert.deepEqual(
-          harness.terminalEvents().map((event) => event.status),
-          ["completed"],
-        );
-      }
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Layer.mergeAll(
-          IdAllocator.layer,
-          McpProviderSessions.layer,
-          NodeServices.layer,
-          NodeCrypto.layer,
+        });
+        const harness = yield* makeCodexReplayHarness(transcript);
+        const requests = () => [
+          ...new Map(
+            harness.events.flatMap((event) =>
+              event.type === "runtime_request.updated"
+                ? [[event.runtimeRequest.id, event.runtimeRequest] as const]
+                : [],
+            ),
+          ).values(),
+        ];
+        const approvalTurnItem = (requestId: OrchestrationV2RuntimeRequest["id"]) =>
+          harness.events.find(
+            (event) =>
+              event.type === "turn_item.updated" &&
+              event.turnItem.type === "approval_request" &&
+              event.turnItem.requestId === requestId,
+          )?.turnItem;
+
+        yield* harness.runtime.startTurn({
+          ...makeCodexTestTurnInput({
+            threadId: harness.threadId,
+            providerThread: harness.providerThread,
+            now: yield* DateTime.now,
+            attemptId: RunAttemptId.make("auto-destructive-attempt"),
+            text: prompt,
+          }),
+          runtimePolicy: { ...CODEX_TEST_RUNTIME_POLICY, runtimeMode: "auto" },
+        });
+
+        yield* harness.until(() => requests().length === 1);
+        yield* harness.runtime.respondToRuntimeRequest({
+          requestId: requests()[0]!.id,
+          decision: "acceptForSession",
+        });
+
+        yield* harness.until(() => requests().length === 2);
+        const pushReq = requests()[1]!;
+        assert.equal(pushReq.kind, "command");
+        const pushItem = approvalTurnItem(pushReq.id);
+        assert.equal(pushItem?.type, "approval_request");
+        if (pushItem?.type === "approval_request") {
+          assert.isString(pushItem.reason);
+          assert.deepEqual(pushItem.options, [
+            { decision: "decline", label: "Decline" },
+            { decision: "accept", label: "Approve" },
+          ]);
+        }
+        yield* harness.runtime.respondToRuntimeRequest({
+          requestId: pushReq.id,
+          decision: "decline",
+        });
+
+        yield* harness.until(() => requests().length === 3);
+        const rmReq = requests()[2]!;
+        assert.equal(rmReq.kind, "command");
+        yield* harness.runtime.respondToRuntimeRequest({
+          requestId: rmReq.id,
+          decision: "decline",
+        });
+
+        yield* harness.awaitTerminal(1);
+        assert.lengthOf(requests(), 3);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
         ),
       ),
-    ),
   );
 
   it.effect.each(["native"] as const)(

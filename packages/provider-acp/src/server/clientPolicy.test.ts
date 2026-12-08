@@ -18,6 +18,7 @@ import {
 function permissionRequest(
   kind: NonNullable<EffectAcpSchema.RequestPermissionRequest["toolCall"]["kind"]>,
   locations?: ReadonlyArray<EffectAcpSchema.ToolCallLocation>,
+  extra?: Partial<Omit<EffectAcpSchema.RequestPermissionRequest["toolCall"], "kind" | "locations">>,
 ): EffectAcpSchema.RequestPermissionRequest {
   return {
     options: [],
@@ -26,6 +27,7 @@ function permissionRequest(
       kind,
       ...(locations === undefined ? {} : { locations }),
       toolCallId: "permission-tool-call",
+      ...extra,
     },
   };
 }
@@ -330,6 +332,64 @@ describe("acpPermissionDisposition", () => {
       );
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it("escalates delete and destructive execute requests to ask in auto mode", () => {
+    const auto: AcpRuntimePolicy = { runtimeMode: "auto", cwd };
+    assert.equal(acpPermissionDisposition(auto, permissionRequest("edit")), "allow");
+    assert.equal(acpPermissionDisposition(auto, permissionRequest("delete")), "ask");
+    assert.equal(
+      acpPermissionDisposition(auto, permissionRequest("delete", [{ path: "src/index.ts" }])),
+      "ask",
+    );
+
+    assert.equal(
+      acpPermissionDisposition(
+        auto,
+        permissionRequest("execute", undefined, { rawInput: { command: "git push --force" } }),
+      ),
+      "ask",
+    );
+    assert.equal(
+      acpPermissionDisposition(
+        auto,
+        permissionRequest("execute", undefined, {
+          rawInput: { command: "rm", args: ["-rf", "src"] },
+        }),
+      ),
+      "ask",
+    );
+    assert.equal(
+      acpPermissionDisposition(
+        auto,
+        permissionRequest("execute", undefined, { title: "Run `rm -rf ./dist`" }),
+      ),
+      "ask",
+    );
+    assert.equal(
+      acpPermissionDisposition(
+        auto,
+        permissionRequest("other", undefined, { rawInput: { cmd: "git reset --hard HEAD~1" } }),
+      ),
+      "ask",
+    );
+
+    assert.equal(
+      acpPermissionDisposition(
+        auto,
+        permissionRequest("execute", undefined, { rawInput: { command: "git status" } }),
+      ),
+      "allow",
+    );
+    assert.equal(
+      acpPermissionDisposition(
+        auto,
+        permissionRequest("execute", undefined, {
+          rawInput: { command: "rm -rf /tmp/scratch-123" },
+        }),
+      ),
+      "allow",
+    );
+  });
 });
 
 describe("acpMcpToolApprovalElicitationDisposition", () => {
@@ -410,6 +470,12 @@ describe("client terminal disposition", () => {
     assert.equal(acpClientExecuteDisposition({ runtimeMode: "approval-required", cwd }), "ask");
     assert.equal(acpClientExecuteDisposition({ runtimeMode: "auto-accept-edits", cwd }), "ask");
     assert.equal(acpClientExecuteDisposition({ runtimeMode: "auto", cwd }), "allow");
+    assert.equal(acpClientExecuteDisposition({ runtimeMode: "auto", cwd }, "git status"), "allow");
+    assert.equal(
+      acpClientExecuteDisposition({ runtimeMode: "auto", cwd }, "git push --force"),
+      "ask",
+    );
+    assert.equal(acpClientExecuteDisposition({ runtimeMode: "auto", cwd }, "rm -rf src"), "ask");
     assert.equal(acpClientExecuteDisposition({ runtimeMode: "full-access", cwd }), "allow");
   });
 
@@ -449,5 +515,29 @@ describe("makeAcpClientPolicyGrants", () => {
     grants.recordApproval({ toolKind: "execute", scope: "session", turnKey: "turn-1" });
     assert.isTrue(grants.allowsExecute("turn-9"));
     assert.isTrue(grants.allowsExecute(null));
+  });
+
+  it("drops a turn's command grant when a later turn approves one", () => {
+    const grants = makeAcpClientPolicyGrants();
+    grants.recordApproval({ toolKind: "execute", scope: "turn", turnKey: "turn-1" });
+    grants.recordApproval({ toolKind: "execute", scope: "turn", turnKey: "turn-2" });
+    assert.isFalse(grants.allowsExecute("turn-1"));
+    assert.isTrue(grants.allowsExecute("turn-2"));
+  });
+
+  it("never lets a safe session grant bypass permission for destructive commands", () => {
+    const grants = makeAcpClientPolicyGrants();
+    grants.recordApproval({ toolKind: "execute", scope: "session", turnKey: "turn-1" });
+    assert.isTrue(grants.allowsExecute("turn-2"));
+    assert.isFalse(grants.allowsExecute("turn-2", true));
+
+    grants.recordApproval({
+      toolKind: "execute",
+      scope: "session",
+      turnKey: "turn-2",
+      destructive: true,
+    });
+    assert.isTrue(grants.allowsExecute("turn-2", true));
+    assert.isFalse(grants.allowsExecute("turn-3", true));
   });
 });
