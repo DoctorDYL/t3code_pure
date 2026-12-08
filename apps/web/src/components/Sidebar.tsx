@@ -193,6 +193,7 @@ import {
   resolveActiveThreadRouteRef,
   resolveThreadRouteTarget,
 } from "../threadRoutes";
+import { useRightPanelStore } from "../rightPanelStore";
 import type { SidebarThreadSummary } from "../types";
 import { resolveSidebarRowLayout } from "./sidebar/sidebarRowLayout";
 import { cn } from "~/lib/utils";
@@ -3125,6 +3126,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                 threadCanStartHandoff(thread.handoff) &&
                 readCanMoveThreads(threadRef.environmentId),
               canTurnIntoProject: canTurnThreadIntoProject(threadRef),
+              canOpenBeside:
+                routeThreadRef !== null &&
+                routeThreadRef.environmentId === threadRef.environmentId &&
+                routeThreadRef.threadId !== threadRef.threadId,
               canRename: !fromSearch,
               supports: {
                 settlement: configLoaded,
@@ -3169,6 +3174,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             return;
           case "ungroup":
             void setThreadGroups(ungrouped([thread]));
+            return;
+          case "open-beside":
+            if (
+              routeThreadRef !== null &&
+              routeThreadRef.environmentId === threadRef.environmentId &&
+              routeThreadRef.threadId !== threadRef.threadId
+            ) {
+              useRightPanelStore.getState().openThread(routeThreadRef, threadRef.threadId);
+            }
             return;
           case "filter-by-project":
             if (threadProjectGroup) {
