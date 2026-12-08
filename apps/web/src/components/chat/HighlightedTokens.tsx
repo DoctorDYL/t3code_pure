@@ -6,7 +6,7 @@ import {
   type SyntaxToken,
 } from "@t3tools/client-runtime/work-log/embedded-scripts";
 
-import { resolveDiffThemeName } from "../../lib/diffRendering";
+import { resolveDiffThemeName } from "../../lib/diffThemeNames";
 import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";
 
 const NO_EMBEDDED_SCRIPTS: ReadonlyArray<EmbeddedScript> = [];

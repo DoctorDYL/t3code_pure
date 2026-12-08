@@ -165,6 +165,7 @@ import {
   derivePhase,
   deriveActiveWorkStartedAt,
   deriveCanInterruptRunningThread,
+  deriveTimelineEntriesFromVisibleTurnItems,
   findRevertCheckpoint,
   isLatestRunSettled,
 } from "../session-logic";
@@ -350,7 +351,6 @@ import {
 import { QueuedRunsControl, type QueuedRunsControlHandle } from "./chat/QueuedRunsControl";
 import { useThreadLinkedPullRequest } from "./pullRequest/useThreadLinkedPullRequest";
 import { useProactivePanels } from "../hooks/useProactivePanels";
-import { useIncrementalTimelineEntries } from "../hooks/useIncrementalTimelineEntries";
 import { useRightPanelSurfaceClose } from "../hooks/useRightPanelSurfaceClose";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./chat/ComposerBannerStack";
 import { modelFallbackBannerItem } from "./chat/ComposerUsageLimits";
@@ -702,7 +702,12 @@ export default function ChatView(props: ChatViewProps) {
     }
     return accepted;
   });
-  const [isWorkspaceFileDragActive, setIsWorkspaceFileDragActive] = useState(false);
+  const workspaceFileDragRouteKey = `${routeThreadKey}:${draftId ?? ""}`;
+  const [workspaceFileDragActiveKey, setWorkspaceFileDragActiveKey] = useState<string | null>(null);
+  const isWorkspaceFileDragActive = workspaceFileDragActiveKey === workspaceFileDragRouteKey;
+  const setIsWorkspaceFileDragActive = (active: boolean) => {
+    setWorkspaceFileDragActiveKey(active ? workspaceFileDragRouteKey : null);
+  };
   const [optimisticBlobPreviews] = useState(createOptimisticBlobPreviews);
   const [heldOptimisticUserMessages, setHeldOptimisticUserMessages] = useState(() =>
     emptyOptimisticUserMessages(threadId),
@@ -713,16 +718,40 @@ export default function ChatView(props: ChatViewProps) {
     threadId,
     serverAcknowledgedUserMessageIds,
   );
-  if (optimisticState !== heldOptimisticUserMessages) {
-    // Idempotent, and a discarded render only delays revocation to the thread's end.
-    optimisticBlobPreviews.handOff(optimisticState);
-    setHeldOptimisticUserMessages(optimisticState);
-  }
+  const activeOptimisticThreadIdRef = useRef(threadId);
+  const hasHeldOptimisticData =
+    heldOptimisticUserMessages.messages.length > 0 ||
+    Object.keys(heldOptimisticUserMessages.handoff).length > 0;
+  const hasDerivedOptimisticData =
+    optimisticState.messages.length > 0 || Object.keys(optimisticState.handoff).length > 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks active threadId and syncs optimistic preview handoffs without triggering render-time setState on thread switch
+  useEffect(() => {
+    activeOptimisticThreadIdRef.current = threadId;
+    if (
+      optimisticState !== heldOptimisticUserMessages &&
+      (hasHeldOptimisticData || hasDerivedOptimisticData)
+    ) {
+      optimisticBlobPreviews.handOff(optimisticState);
+      setHeldOptimisticUserMessages(optimisticState);
+    }
+  }, [
+    hasDerivedOptimisticData,
+    hasHeldOptimisticData,
+    heldOptimisticUserMessages,
+    optimisticBlobPreviews,
+    optimisticState,
+    threadId,
+  ]);
   const optimisticUserMessages = optimisticState.messages;
-  const setOptimisticUserMessages = (action: SetStateAction<ChatMessage[]>) =>
-    setHeldOptimisticUserMessages((state) =>
-      applyOptimisticUserMessagesAction(state, threadId, action),
-    );
+  const setOptimisticUserMessages = (action: SetStateAction<ChatMessage[]>) => {
+    const targetThreadId = threadId;
+    setHeldOptimisticUserMessages((state) => {
+      if (activeOptimisticThreadIdRef.current !== targetThreadId) return state;
+      const base =
+        state.threadId === targetThreadId ? state : emptyOptimisticUserMessages(targetThreadId);
+      return applyOptimisticUserMessagesAction(base, targetThreadId, action);
+    });
+  };
   // Draft ids survive promotion and expire on navigation, keeping the pending resend scoped correctly.
   const [workLocallyResendDraftId, setWorkLocallyResendDraftId] = useState<DraftId | null>(null);
   const [localDraftErrorsByDraftId, setLocalDraftErrorsByDraftId] = useState<
@@ -734,13 +763,6 @@ export default function ChatView(props: ChatViewProps) {
   const isRevertingCheckpoint = useComposerDraftStore((store) =>
     store.rewindingThreadKeys.has(routeThreadKey),
   );
-
-  const workspaceFileDragRouteKey = `${routeThreadKey}:${draftId ?? ""}`;
-  const [workspaceFileDragRoute, setWorkspaceFileDragRoute] = useState(workspaceFileDragRouteKey);
-  if (workspaceFileDragRoute !== workspaceFileDragRouteKey) {
-    setWorkspaceFileDragRoute(workspaceFileDragRouteKey);
-    setIsWorkspaceFileDragActive(false);
-  }
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- window dragend listener that clears the workspace file drag state
   useEffect(() => {
@@ -1118,15 +1140,13 @@ export default function ChatView(props: ChatViewProps) {
     readonly threadKey: string | null;
     readonly messageId: MessageId | null;
   }>({ threadKey: activeThreadKey, messageId: null });
-  if (timelineAnchor.threadKey !== activeThreadKey) {
-    setTimelineAnchor({ threadKey: activeThreadKey, messageId: null });
-  }
-  const timelineAnchorMessageId = timelineAnchor.messageId;
+  const scopedTimelineAnchorMessageId =
+    timelineAnchor.threadKey === activeThreadKey ? timelineAnchor.messageId : null;
   // LegendList never recomputes anchored end-space geometry, leaving phantom scroll range after content fits.
   const anchorRunSettled = (() => {
-    if (timelineAnchorMessageId === null) return false;
+    if (scopedTimelineAnchorMessageId === null) return false;
     const anchorRun = serverProjection?.runs.find(
-      (run) => run.userMessageId === timelineAnchorMessageId,
+      (run) => run.userMessageId === scopedTimelineAnchorMessageId,
     );
     if (anchorRun === undefined) return false;
     return (
@@ -1137,9 +1157,7 @@ export default function ChatView(props: ChatViewProps) {
       anchorRun.status !== "waiting"
     );
   })();
-  if (anchorRunSettled) {
-    setTimelineAnchor({ threadKey: activeThreadKey, messageId: null });
-  }
+  const timelineAnchorMessageId = anchorRunSettled ? null : scopedTimelineAnchorMessageId;
   const activeRightPanelKind = useRightPanelStore((state) =>
     selectActiveRightPanel(state.byThreadKey, activeThreadRef),
   );
@@ -1646,27 +1664,32 @@ export default function ChatView(props: ChatViewProps) {
     blobPreviews: optimisticBlobPreviews,
     setOptimisticUserMessages: setHeldOptimisticUserMessages,
   });
-  const timelineEntriesInput = {
-    optimisticMessages: optimisticUserMessages,
-    attachmentUrlById: timelineAttachmentUrlById,
-    ...(serverProjection === null
-      ? {}
-      : {
-          attempts: serverProjection.attempts,
-          nodes: serverProjection.nodes,
-          plans: serverProjection.plans,
-        }),
-  };
-  // The structure has no assistant or reasoning text, so those rows stay out of
-  // ChatView's own entries (anchoring, rewind, prompt history); ThreadTimeline
-  // renders every row from the live turn items.
-  const serverTimelineRows = serverVisibleTurnItems.filter(isCompleteTurnItemRow);
-  const hasStreamedTimelineRows =
-    isServerThread && serverTimelineRows.length !== serverVisibleTurnItems.length;
-  const serverTimelineEntries = useIncrementalTimelineEntries(activeThreadKey, {
-    ...timelineEntriesInput,
-    visibleTurnItems: serverTimelineRows,
-  });
+  // ChatView only reads user messages (rewind, prompt history, follow-up) and, while a newly sent
+  // message is anchored, the active run's tool rows. ThreadTimeline owns the single full incremental
+  // projection from live turn items so switching threads does not project the entire timeline twice.
+  const chatViewTurnItems = serverVisibleTurnItems
+    .filter(isCompleteTurnItemRow)
+    .filter(
+      (row) =>
+        row.item.type === "user_message" ||
+        (timelineAnchorMessageId !== null &&
+          activeRunningTurnId !== null &&
+          row.item.runId === activeRunningTurnId),
+    );
+  const serverTimelineEntries = isServerThread
+    ? deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: chatViewTurnItems,
+        optimisticMessages: optimisticUserMessages,
+        attachmentUrlById: timelineAttachmentUrlById,
+        ...(serverProjection === null
+          ? {}
+          : {
+              attempts: serverProjection.attempts,
+              nodes: serverProjection.nodes,
+              plans: serverProjection.plans,
+            }),
+      })
+    : [];
   const draftTimelineEntries = optimisticUserMessages.map(
     (message) =>
       ({
@@ -1680,7 +1703,9 @@ export default function ChatView(props: ChatViewProps) {
   const timelineMessages = timelineEntries.flatMap((entry) =>
     entry.kind === "message" ? [entry.message] : [],
   );
-  const timelineEmpty = timelineEntries.length === 0 && !hasStreamedTimelineRows;
+  const timelineEmpty = isServerThread
+    ? serverVisibleTurnItems.length === 0 && optimisticUserMessages.length === 0
+    : draftTimelineEntries.length === 0;
   const displayedTimelineKey = activeThreadKey ?? routeThreadKey;
   const displayedThreadRef = parseScopedThreadKey(displayedTimelineKey);
   const {
@@ -3608,7 +3633,11 @@ export default function ChatView(props: ChatViewProps) {
                   onRespondToApproval={onRespondToApprovalStable}
                   canOperateThread={canOperateThread}
                   threadDetailRef={routeThreadDetailRef}
-                  entriesInput={timelineEntriesInput}
+                  optimisticMessages={optimisticUserMessages}
+                  attachmentUrlById={timelineAttachmentUrlById}
+                  attempts={serverProjection?.attempts}
+                  nodes={serverProjection?.nodes}
+                  plans={serverProjection?.plans}
                   draftEntries={isServerThread ? null : draftTimelineEntries}
                   activeThreadKey={activeThreadKey}
                   syncing={threadSyncPhase !== null}

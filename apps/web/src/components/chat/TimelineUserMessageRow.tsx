@@ -84,7 +84,14 @@ import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import { WorkflowOpeningBlock } from "./WorkflowOpeningBlock";
 import { useTallEnoughToFold } from "./useTallEnoughToFold";
-import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
+import {
+  TimelineRowCtx,
+  TimelineRowActivityCtx,
+  TimelineRowEventsCtx,
+  TimelineRowHighlightCtx,
+  useTimelineRowActions,
+  type TimelineRow,
+} from "./timelineRowContext";
 import {
   MESSAGE_HEADING_LEVEL,
   MessageAuthorHeading,
@@ -111,6 +118,7 @@ function UserFileCard({
   readonly copyMarkdown: string | undefined;
 }) {
   const ctx = use(TimelineRowCtx);
+  const { onFileOpen, onFileDownload } = useTimelineRowActions();
   const gt = useGT();
   const m = useMessages();
   const pastedText = file.source?._tag === "pasted-text";
@@ -162,7 +170,7 @@ function UserFileCard({
           <button
             type="button"
             aria-label={gt("Preview {label}", { label })}
-            onClick={() => ctx.onFileOpen(file)}
+            onClick={() => onFileOpen(file)}
             className="group/file focus-visible:ring-ring/70 flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl text-left focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none"
           >
             {identity}
@@ -174,7 +182,7 @@ function UserFileCard({
                   size="icon-xs"
                   variant="ghost-muted"
                   aria-label={gt("Download {label}", { label })}
-                  onClick={() => ctx.onFileDownload(file)}
+                  onClick={() => onFileDownload(file)}
                 />
               }
             >
@@ -202,6 +210,7 @@ function UserVideoAttachment({
   readonly cornerClassName?: string | undefined;
 }) {
   const ctx = use(TimelineRowCtx);
+  const { onImageExpand } = useTimelineRowActions();
   // Row updates rebuild attachment objects, so the asset follows only the
   // fields it reads.
   const { downloadable, id, mimeType, name } = file;
@@ -240,7 +249,7 @@ function UserVideoAttachment({
       preload="visible"
       onOpen={() => {
         const preview = buildAttachmentVideoPreview(ctx.activeThreadEnvironmentId, file);
-        if (preview) ctx.onImageExpand(preview);
+        if (preview) onImageExpand(preview);
       }}
       className="block aspect-[4/3] w-full"
       videoClassName={cn(
@@ -281,13 +290,13 @@ export function UserMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mes
 
 function UserMessageContent({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
-  return ctx.workflowOpening?.messageId === row.message.id ? (
+  const { workflowOpening } = use(TimelineRowEventsCtx);
+  const { onOpenThread } = useTimelineRowActions();
+  return workflowOpening?.messageId === row.message.id ? (
     <WorkflowOpeningBlock
-      opening={ctx.workflowOpening}
+      opening={workflowOpening}
       environmentId={ctx.activeThreadEnvironmentId}
-      onOpenThread={(threadId, intent) =>
-        ctx.onOpenThread(ThreadId.make(threadId), undefined, intent)
-      }
+      onOpenThread={(threadId, intent) => onOpenThread(ThreadId.make(threadId), undefined, intent)}
     />
   ) : resolveUserMessagePresentation(row.message).attribution === "automation" ? (
     <AutomationMessageRow row={row} />
@@ -299,6 +308,7 @@ function UserMessageContent({ row }: { row: Extract<TimelineRow, { kind: "messag
 /** Automation prompts are long, repeated runbooks; a folded bubble keeps them out of the way. */
 function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
+  const { findActive } = use(TimelineRowHighlightCtx);
   const gt = useGT();
   const [expanded, setExpanded] = useState(false);
   const revealRef = findRevealRef(() => setExpanded(true));
@@ -311,7 +321,7 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
   const revertTurnCount = row.revertTurnCount;
   const promptLink = promptLinkFor(text);
   // Find reads the DOM, so a folded prompt stays mounted but hidden while find is open.
-  const bodyMounted = expanded || ctx.findActive;
+  const bodyMounted = expanded || findActive;
 
   return (
     <div className="group flex flex-col items-end gap-1" data-user-message-attribution="automation">
@@ -344,7 +354,7 @@ function AutomationMessageRow({ row }: { row: Extract<TimelineRow, { kind: "mess
           <div
             ref={revealRef}
             hidden={!expanded}
-            className={cn("px-3 pb-3", !ctx.findActive && "max-h-96 overflow-auto")}
+            className={cn("px-3 pb-3", !findActive && "max-h-96 overflow-auto")}
             data-thread-find-text="true"
           >
             <UserMessageBody text={text} skills={ctx.skills} markdownCwd={ctx.markdownCwd} />
@@ -459,9 +469,10 @@ function UserMessageProjectedStatus({ row }: { row: Extract<TimelineRow, { kind:
 
 function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
+  const { findActive } = use(TimelineRowHighlightCtx);
+  const { onImageExpand, onFileOpen, onFileDownload, onOpenThread } = useTimelineRowActions();
   const gt = useGT();
   const m = useMessages();
-  const { onImageExpand, onFileOpen } = ctx;
   const coarsePointer = useMediaQuery({ pointer: "coarse" });
   // A linked environment's agent sent it from a thread there.
   const senderRef =
@@ -787,7 +798,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                 onClick={() => {
                   const preview = buildExpandedImagePreview(regularImages, image.id, copySnapshot);
                   if (!preview) return;
-                  ctx.onImageExpand(preview);
+                  onImageExpand(preview);
                 }}
               >
                 {/* Isolate the thumbnail raster from nearby activity repaints in Chromium. */}
@@ -852,7 +863,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
     >
       {folded && senderRef && canOpenSender ? (
         <InlineButton
-          onClick={() => ctx.onOpenThread(senderRef.threadId, senderRef.environmentId)}
+          onClick={() => onOpenThread(senderRef.threadId, senderRef.environmentId)}
           tone="muted"
         >
           <T>Open thread</T>
@@ -971,15 +982,12 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
           />
         ) : null}
         {/* Find reads the DOM, so a folded message stays mounted but hidden while find is open. */}
-        {!folded || expanded || ctx.findActive ? (
+        {!folded || expanded || findActive ? (
           <div
             ref={folded ? revealFoldRef : undefined}
             hidden={folded && !expanded}
             dir={markdownProseDirection(resolvedContext.text)}
-            className={cn(
-              folded && "px-3 pb-3",
-              folded && !ctx.findActive && "max-h-96 overflow-auto",
-            )}
+            className={cn(folded && "px-3 pb-3", folded && !findActive && "max-h-96 overflow-auto")}
           >
             {!mediaAboveText && mediaBlock}
             {userAudio.length > 0 ? (
@@ -997,7 +1005,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                       mimeType: file.mimeType,
                       disposition: "inline",
                     }}
-                    onOpen={() => ctx.onFileOpen(file)}
+                    onOpen={() => onFileOpen(file)}
                   />
                 ))}
               </div>
@@ -1048,7 +1056,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                         <button
                           type="button"
                           aria-label={gt("Preview {label}", { label })}
-                          onClick={() => ctx.onFileOpen(file)}
+                          onClick={() => onFileOpen(file)}
                           className="focus-visible:ring-ring/70 flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md py-1 text-left text-sm hover:underline focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none"
                         >
                           {fileIdentity}
@@ -1061,7 +1069,7 @@ function UserTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" 
                                 size="icon-xs"
                                 variant="ghost-muted"
                                 aria-label={gt("Download {label}", { label })}
-                                onClick={() => ctx.onFileDownload(file)}
+                                onClick={() => onFileDownload(file)}
                               />
                             }
                           >
@@ -1181,7 +1189,7 @@ function RevertUserMessageButton({
   turnCount: number;
   messageId: MessageId;
 }) {
-  const ctx = use(TimelineRowCtx);
+  const { onRevertToTurnCount } = useTimelineRowActions();
   const activity = use(TimelineRowActivityCtx);
   const gt = useGT();
 
@@ -1194,7 +1202,7 @@ function RevertUserMessageButton({
             size="xs"
             variant="ghost"
             disabled={activity.isRevertingCheckpoint || activity.isWorking}
-            onClick={() => ctx.onRevertToTurnCount(turnCount, messageId)}
+            onClick={() => onRevertToTurnCount(turnCount, messageId)}
             aria-label={gt("Edit from here")}
           />
         }

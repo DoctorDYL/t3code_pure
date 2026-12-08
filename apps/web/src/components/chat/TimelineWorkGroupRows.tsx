@@ -34,9 +34,11 @@ import { WorktreeSetupCard } from "./WorktreeSetupCard";
 import { cn } from "~/lib/utils";
 import { type TimestampFormat } from "@t3tools/contracts/settings";
 import {
+  TimelineRowApprovalsCtx,
   TimelineRowCtx,
   TimelineRowActivityCtx,
   WorkGroupViewCtx,
+  useTimelineRowActions,
   type WorkGroupViewedImage,
   type TimelineWorkEntry,
   type TimelineRow,
@@ -77,13 +79,9 @@ export const WorkGroupSection = memo(function WorkGroupSection({
   isExpandedToolGroup: boolean;
   displayLabel?: string | undefined;
 }) {
-  const {
-    workspaceRoot,
-    routeThreadKey,
-    onToggleWorkEntry,
-    onWorkEntryContentReady,
-    pendingApprovals,
-  } = use(TimelineRowCtx);
+  const { workspaceRoot, routeThreadKey } = use(TimelineRowCtx);
+  const { onToggleWorkEntry, onWorkEntryContentReady } = useTimelineRowActions();
+  const { pendingApprovals } = use(TimelineRowApprovalsCtx);
   const gt = useGT();
   const nonEmptyEntries = groupedEntries.filter((entry) => {
     const item = entry.projectedItem?.item;
@@ -198,11 +196,8 @@ function ExpandedWorkGroupEntries({
   groupedEntries: ReadonlyArray<TimelineWorkEntry>;
   workspaceRoot: string | undefined;
 }) {
-  const {
-    workGroupViewState: viewState,
-    onToggleWorkEntry,
-    onWorkEntryContentReady,
-  } = use(TimelineRowCtx);
+  const { workGroupViewState: viewState } = use(TimelineRowCtx);
+  const { onToggleWorkEntry, onWorkEntryContentReady } = useTimelineRowActions();
   const gt = useGT();
   const [initialScrollIndex] = useState(() =>
     resolveWorkGroupScrollIndex(entries, viewState.scrollPositions.get(anchorKey)),
@@ -384,10 +379,10 @@ export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
 }
 
 function BackgroundWorktreeSetupChip({ snapshot }: { snapshot: WorktreeSetupSnapshot }) {
-  const ctx = use(TimelineRowCtx);
+  const { onOpenWorktreeSetupTerminal } = useTimelineRowActions();
   const gt = useGT();
   const terminalId = snapshot.setupScript?.terminalId ?? null;
-  const openTerminal = ctx.onOpenWorktreeSetupTerminal;
+  const openTerminal = onOpenWorktreeSetupTerminal;
   const onOpenTerminal = openTerminal && terminalId ? () => openTerminal(terminalId) : null;
   const scriptName = snapshot.setupScript?.name ?? gt("Setup script");
   return (
@@ -442,6 +437,8 @@ function CompactingLabel({ createdAt }: { createdAt: string | null }) {
 
 export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "thinking" }> }) {
   const ctx = use(TimelineRowCtx);
+  const { pendingApprovals } = use(TimelineRowApprovalsCtx);
+  const { onToggleWorkGroup } = useTimelineRowActions();
   const gt = useGT();
   const m = useMessages();
   const {
@@ -453,7 +450,7 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
   } = use(TimelineRowActivityCtx);
   if (isPreparingWorktree || isCompacting) return <WorkLogRow label="" />;
   // A failed group keeps this disclosure while an approval waits, but nothing is thinking then.
-  const live = ctx.pendingApprovals.size === 0;
+  const live = pendingApprovals.size === 0;
   const activity = (
     <LiveActivityRow
       label={
@@ -483,7 +480,7 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
       type="button"
       className="group/live-work flex min-h-6 w-full max-w-full cursor-pointer items-center rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
       aria-expanded={row.expanded === true}
-      onClick={() => ctx.onToggleWorkGroup(groupId, row.id)}
+      onClick={() => onToggleWorkGroup(groupId, row.id)}
     >
       {activity}
     </button>
@@ -617,6 +614,8 @@ export function LiveWorkEntryTimelineRow({
   row: Extract<TimelineRow, { kind: "work-live" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const { pendingApprovals } = use(TimelineRowApprovalsCtx);
+  const { onToggleWorkGroup } = useTimelineRowActions();
   const gt = useGT();
   const m = useMessages();
   const threadTarget = useThreadReadTarget(row.entry, ctx.activeThreadEnvironmentId);
@@ -625,7 +624,7 @@ export function LiveWorkEntryTimelineRow({
 
   const item = row.entry.projectedItem?.item;
   const pendingApproval =
-    item?.type === "approval_request" ? ctx.pendingApprovals.get(item.requestId) : undefined;
+    item?.type === "approval_request" ? pendingApprovals.get(item.requestId) : undefined;
   if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
 
   const failed = workEntryDisplayIndicatesToolFailure(row.entry);
@@ -650,7 +649,7 @@ export function LiveWorkEntryTimelineRow({
           : undefined
       }
       aria-expanded={row.expanded}
-      onClick={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
+      onClick={() => onToggleWorkGroup(row.groupId, row.id)}
     >
       {thoughtLine ? (
         <WorkLogRow
@@ -723,6 +722,7 @@ export function WorkGroupToggleTimelineRow({
   row: Extract<TimelineRow, { kind: "work-toggle" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const { onToggleWorkGroup } = useTimelineRowActions();
   return (
     <WorkGroupHeader
       label={row.summary}
@@ -732,7 +732,7 @@ export function WorkGroupToggleTimelineRow({
       expanded={row.expanded}
       createdAt={row.createdAt}
       timestampFormat={ctx.timestampFormat}
-      onToggle={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
+      onToggle={() => onToggleWorkGroup(row.groupId, row.id)}
     />
   );
 }

@@ -14,11 +14,18 @@ import { Collapsible, CollapsibleTrigger, CollapsiblePanel } from "../ui/collaps
 import { EnvironmentSubagentAvatar, SubagentElapsed, V2LifecycleRow } from "./V2LifecycleRow";
 import { LinkRequestCard } from "./LinkRequestCard";
 import { SecretRequestCard } from "./SecretRequestCard";
-import { TimelineRowCtx, type TimelineRow } from "./timelineRowContext";
+import {
+  TimelineRowCtx,
+  TimelineRowEventsCtx,
+  useTimelineRowActions,
+  type TimelineRow,
+} from "./timelineRowContext";
 import { subagentGroupTiming } from "./TimelineV2EventRow.logic";
 
 export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "event" }> }) {
   const ctx = use(TimelineRowCtx);
+  const { runs } = use(TimelineRowEventsCtx);
+  const { onOpenThread } = useTimelineRowActions();
   const { item, visibility } = row.projectedItem;
   if (item.type === "subagent" && (row.subagents?.length ?? 1) > 1) {
     return <V2SubagentGroup key={row.id} row={row} />;
@@ -46,8 +53,8 @@ export function V2EventTimelineRow({ row }: { row: Extract<TimelineRow, { kind: 
       environmentId={ctx.activeThreadEnvironmentId}
       item={item}
       resourceSummary={row.resourceSummary}
-      runs={ctx.runs}
-      onOpenThread={ctx.onOpenThread}
+      runs={runs}
+      onOpenThread={onOpenThread}
     />
   );
 }
@@ -58,6 +65,8 @@ const V2SubagentGroup = memo(function V2SubagentGroup({
   row: Extract<TimelineRow, { kind: "event" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const { runs } = use(TimelineRowEventsCtx);
+  const { onOpenThread, onToggleWorkEntry } = useTimelineRowActions();
   const gt = useGT();
   const m = useMessages();
   const groupId = `subagent-group:${row.id}`;
@@ -91,7 +100,7 @@ const V2SubagentGroup = memo(function V2SubagentGroup({
     m,
   );
   const toggleExpanded = (open: boolean) => {
-    ctx.onToggleWorkEntry(row.id, expanded);
+    onToggleWorkEntry(row.id, expanded);
     if (open) ctx.workGroupViewState.expandedEntries.add(groupId);
     else ctx.workGroupViewState.expandedEntries.delete(groupId);
     setExpanded(open);
@@ -158,8 +167,8 @@ const V2SubagentGroup = memo(function V2SubagentGroup({
                   environmentId={ctx.activeThreadEnvironmentId}
                   key={item.id}
                   item={item}
-                  runs={ctx.runs}
-                  onOpenThread={ctx.onOpenThread}
+                  runs={runs}
+                  onOpenThread={onOpenThread}
                 />
               ))}
             </div>

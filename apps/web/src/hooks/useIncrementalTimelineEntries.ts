@@ -1,5 +1,5 @@
 import { useLocale, useMessages } from "gt-react";
-import { useState } from "react";
+import { useEffect, useId } from "react";
 import {
   deriveTimelineEntriesFromVisibleTurnItemsWithState,
   type TimelineEntriesInput,
@@ -18,27 +18,49 @@ function sameInput(left: TimelineEntriesInput, right: TimelineEntriesInput): boo
   );
 }
 
+interface CachedTimelineEntriesState {
+  readonly threadKey: string | null;
+  readonly locale: string;
+  readonly projection: TimelineEntriesProjection;
+}
+
+const timelineEntriesCache = new Map<string, CachedTimelineEntriesState>();
+
+function resolveIncrementalTimelineEntries(
+  slotId: string,
+  threadKey: string | null,
+  locale: string,
+  input: TimelineEntriesInput,
+): TimelineEntriesProjection["entries"] {
+  const previous = timelineEntriesCache.get(slotId);
+  const reusable =
+    previous !== undefined && previous.threadKey === threadKey && previous.locale === locale;
+  if (reusable && sameInput(previous.projection.input, input)) {
+    return previous.projection.entries;
+  }
+  const projection = deriveTimelineEntriesFromVisibleTurnItemsWithState(
+    input,
+    reusable ? previous.projection : null,
+  );
+  timelineEntriesCache.set(slotId, { threadKey, locale, projection });
+  return projection.entries;
+}
+
 export function useIncrementalTimelineEntries(
   threadKey: string | null,
   timelineInput: TimelineEntriesInput,
 ): TimelineEntriesProjection["entries"] {
+  const slotId = useId();
   // Keyed on the locale: without a GTProvider, useMessages() returns a new function every render.
   const locale = useLocale();
   const resolve = useMessages();
-  const input = { ...timelineInput, resolve: timelineInput.resolve ?? resolve };
-  const [state, setState] = useState(() => ({
-    threadKey,
-    locale,
-    projection: deriveTimelineEntriesFromVisibleTurnItemsWithState(input),
-  }));
-  const reusable = state.threadKey === threadKey && state.locale === locale;
-  if (reusable && sameInput(state.projection.input, input)) {
-    return state.projection.entries;
-  }
-  const projection = deriveTimelineEntriesFromVisibleTurnItemsWithState(
-    input,
-    reusable ? state.projection : null,
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases this mounted hook slot from the incremental projection cache on unmount
+  useEffect(
+    () => () => {
+      timelineEntriesCache.delete(slotId);
+    },
+    [slotId],
   );
-  setState({ threadKey, locale, projection });
-  return projection.entries;
+  const input = { ...timelineInput, resolve: timelineInput.resolve ?? resolve };
+  return resolveIncrementalTimelineEntries(slotId, threadKey, locale, input);
 }

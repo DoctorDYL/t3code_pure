@@ -22,11 +22,19 @@ import { cn } from "~/lib/utils";
 import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../timestampFormat";
 import { readThreadTurnItems } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
-import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
+import {
+  TimelineRowCtx,
+  TimelineRowActivityCtx,
+  TimelineRowHighlightCtx,
+  useTimelineRowActions,
+  type TimelineRow,
+} from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
+  const actions = useTimelineRowActions();
+  const { citationRequest } = use(TimelineRowHighlightCtx);
   const gt = useGT();
   // The timeline holds a streaming message's row while only its text grows.
   const liveText = useAssistantMessageText(
@@ -46,7 +54,7 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
             messageId={row.message.id}
             {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
             itemKey={row.id}
-            request={ctx.citationRequest}
+            request={citationRequest}
             listRef={ctx.listRef}
           >
             <ChatMarkdown
@@ -63,9 +71,9 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
               lineBreaks={shouldPreserveAssistantLineBreaks(messageText)}
               skills={ctx.skills}
               headingLevelOffset={MESSAGE_HEADING_LEVEL}
-              onUseArtifactTemplate={ctx.onUseArtifactTemplate}
-              onRunShellCommand={ctx.onRunShellCommand}
-              onImageExpand={ctx.onImageExpand}
+              onUseArtifactTemplate={actions.onUseArtifactTemplate}
+              onRunShellCommand={actions.onRunShellCommand}
+              onImageExpand={actions.onImageExpand}
             />
           </AssistantCitationSource>
         </div>
@@ -95,6 +103,8 @@ export function SentMessageTimelineRow({
   row: Extract<TimelineRow, { kind: "sent-message" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const actions = useTimelineRowActions();
+  const { citationRequest } = use(TimelineRowHighlightCtx);
 
   return (
     <div className="min-w-0 px-1 py-0.5">
@@ -104,7 +114,7 @@ export function SentMessageTimelineRow({
         messageId={MessageId.make(row.id)}
         {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
         itemKey={row.id}
-        request={ctx.citationRequest}
+        request={citationRequest}
         listRef={ctx.listRef}
       >
         <ChatMarkdown
@@ -114,9 +124,9 @@ export function SentMessageTimelineRow({
           lineBreaks={shouldPreserveAssistantLineBreaks(row.text)}
           skills={ctx.skills}
           headingLevelOffset={MESSAGE_HEADING_LEVEL}
-          onUseArtifactTemplate={ctx.onUseArtifactTemplate}
-          onRunShellCommand={ctx.onRunShellCommand}
-          onImageExpand={ctx.onImageExpand}
+          onUseArtifactTemplate={actions.onUseArtifactTemplate}
+          onRunShellCommand={actions.onRunShellCommand}
+          onImageExpand={actions.onImageExpand}
         />
       </AssistantCitationSource>
     </div>
@@ -129,6 +139,7 @@ function AssistantForkButton({
   readonly projectedItem: NonNullable<Extract<TimelineRow, { kind: "message" }>["projectedItem"]>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const { onForkFromRun } = useTimelineRowActions();
   const gt = useGT();
   const [busy, setBusy] = useState(false);
   const support = useV2ItemSupport({
@@ -141,7 +152,6 @@ function AssistantForkButton({
     capabilities: support.providerSession?.capabilities,
   });
 
-  const onForkFromRun = ctx.onForkFromRun;
   if (!canFork || onForkFromRun === undefined || projectedItem.item.runId === null) return null;
   const runId = projectedItem.item.runId;
 
@@ -255,9 +265,9 @@ function AssistantMessageMeta({
 }
 
 function AssistantReplyButton({ message, itemId }: { message: ChatMessage; itemId: TurnItemId }) {
-  const ctx = use(TimelineRowCtx);
+  const { threadRef } = use(TimelineRowCtx);
+  const { onReplyToResponse } = useTimelineRowActions();
   const gt = useGT();
-  const { threadRef, onReplyToResponse } = ctx;
   if (!threadRef || !onReplyToResponse || !message.text.trim()) return null;
 
   const reply = () => {
@@ -339,6 +349,7 @@ export function ProposedPlanTimelineRow({
   row: Extract<TimelineRow, { kind: "proposed-plan" }>;
 }) {
   const ctx = use(TimelineRowCtx);
+  const { findActive } = use(TimelineRowHighlightCtx);
 
   return (
     <div className="min-w-0 px-1 py-0.5">
@@ -348,7 +359,7 @@ export function ProposedPlanTimelineRow({
         threadRef={ctx.threadRef ?? undefined}
         cwd={ctx.markdownCwd}
         workspaceRoot={ctx.workspaceRoot}
-        findActive={ctx.findActive}
+        findActive={findActive}
       />
     </div>
   );
@@ -360,11 +371,11 @@ export function HtmlRenderTimelineRow({
   row: Extract<TimelineRow, { kind: "html-render" }>;
 }) {
   const ctx = use(TimelineRowCtx);
-  const { onAppFullscreenChange } = ctx;
+  const { onAppFullscreenChange, renderHtmlRender } = useTimelineRowActions();
   const onFullscreenChange = (fullscreen: boolean) => onAppFullscreenChange(row.id, fullscreen);
 
-  if (ctx.renderHtmlRender) {
-    return <div className="min-w-0 px-1">{ctx.renderHtmlRender(row)}</div>;
+  if (renderHtmlRender) {
+    return <div className="min-w-0 px-1">{renderHtmlRender(row)}</div>;
   }
   return (
     <div className="html-preview-lane min-w-0 px-1">
@@ -381,6 +392,7 @@ export function HtmlRenderTimelineRow({
 
 export function McpAppTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "mcp-app" }> }) {
   const ctx = use(TimelineRowCtx);
+  const { onSendAppMessage, onAppFullscreenChange } = useTimelineRowActions();
   const { awaitingUser } = use(TimelineRowActivityCtx);
 
   return (
@@ -393,9 +405,9 @@ export function McpAppTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "
         itemId={row.itemId}
         revision={row.revision}
         app={row.mcpApp}
-        onSendMessage={ctx.onSendAppMessage}
+        onSendMessage={onSendAppMessage}
         awaitingUser={awaitingUser}
-        onFullscreenChange={(fullscreen) => ctx.onAppFullscreenChange(row.id, fullscreen)}
+        onFullscreenChange={(fullscreen) => onAppFullscreenChange(row.id, fullscreen)}
       />
     </div>
   );

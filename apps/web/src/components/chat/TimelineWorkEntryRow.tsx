@@ -62,9 +62,12 @@ import { formatUpcomingTimestamp } from "../../timestampFormat";
 import { FetchedToolOutput, V2ItemInspector } from "./V2ItemInspector";
 import { SubagentNotificationLink } from "./V2LifecycleRow";
 import {
+  TimelineRowApprovalsCtx,
   TimelineRowCtx,
   TimelineRowActivityCtx,
+  TimelineRowEventsCtx,
   WorkGroupViewCtx,
+  useTimelineRowActions,
   type TimelineRow,
   type TimelineWorkEntry,
 } from "./timelineRowContext";
@@ -202,6 +205,7 @@ const stopRowToggle = (e: { stopPropagation: () => void }) => e.stopPropagation(
 
 export function ReasoningTraceContent({ entries }: { entries: ReadonlyArray<TimelineWorkEntry> }) {
   const ctx = use(TimelineRowCtx);
+  const actions = useTimelineRowActions();
   const { isWorking, latestRunId } = use(TimelineRowActivityCtx);
   const isStreaming = (entry: TimelineWorkEntry) =>
     isWorking && entry.runId === latestRunId && entry.toolLifecycleStatus === "inProgress";
@@ -217,8 +221,8 @@ export function ReasoningTraceContent({ entries }: { entries: ReadonlyArray<Time
           skills={ctx.skills}
           isStreaming={isStreaming(entry)}
           headingLevelOffset={MESSAGE_HEADING_LEVEL}
-          onUseArtifactTemplate={ctx.onUseArtifactTemplate}
-          onImageExpand={ctx.onImageExpand}
+          onUseArtifactTemplate={actions.onUseArtifactTemplate}
+          onImageExpand={actions.onImageExpand}
           lineBreaks
         />
       ))}
@@ -236,6 +240,7 @@ type WorkEntryRowProps = {
 
 export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: WorkEntryRowProps) {
   const ctx = use(TimelineRowCtx);
+  const { onOpenThread } = useTimelineRowActions();
   const item = props.workEntry.projectedItem?.item;
   const childThreadId =
     item?.type === "notification" ? notificationChildThreadId(item.source) : undefined;
@@ -250,7 +255,7 @@ export const SimpleWorkEntryRow = memo(function SimpleWorkEntryRow(props: WorkEn
       outcome={item.outcome}
       createdAt={props.workEntry.createdAt}
       timestampFormat={ctx.timestampFormat}
-      onOpenThread={ctx.onOpenThread}
+      onOpenThread={onOpenThread}
       fallback={<WorkEntryLogRow {...props} />}
     />
   );
@@ -261,7 +266,8 @@ export function ViewedImagesTimelineRow({
 }: {
   row: Extract<TimelineRow, { kind: "viewed-images" }>;
 }) {
-  const { threadRef, workspaceRoot, onImageExpand } = use(TimelineRowCtx);
+  const { threadRef, workspaceRoot } = use(TimelineRowCtx);
+  const { onImageExpand } = useTimelineRowActions();
   if (!threadRef) return null;
   return (
     <div className="flex flex-wrap items-start gap-2 px-0.5" data-image-gallery>
@@ -290,10 +296,13 @@ export function ViewedImagesTimelineRow({
 function WorkEntryLogRow(props: WorkEntryRowProps) {
   const { workEntry, workspaceRoot, displayLabel } = props;
   const ctx = use(TimelineRowCtx);
+  const actions = useTimelineRowActions();
+  const { pendingApprovals } = use(TimelineRowApprovalsCtx);
+  const { retryableWorkspacePreparationRunIds } = use(TimelineRowEventsCtx);
   const gt = useGT();
   const m = useMessages();
-  const { threadRef, onImageExpand, timestampFormat } = ctx;
-  const { retryableWorkspacePreparationRunIds, onRetryWorkspacePreparation } = ctx;
+  const { threadRef, timestampFormat } = ctx;
+  const { onImageExpand, onRetryWorkspacePreparation } = actions;
   const threadTarget = useThreadReadTarget(workEntry, ctx.activeThreadEnvironmentId);
   const createdThread =
     workEntry.projectedItem?.item.type === "thread_created"
@@ -339,7 +348,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
   const failureItem = workEntry.projectedItem?.item;
   const pendingApproval =
     failureItem?.type === "approval_request"
-      ? ctx.pendingApprovals.get(failureItem.requestId)
+      ? pendingApprovals.get(failureItem.requestId)
       : undefined;
   if (pendingApproval) return <TimelinePendingApprovalRow approval={pendingApproval} />;
   if (failureItem?.type === "error" && failureItem.status === "failed") {
@@ -664,7 +673,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               }
               onClick={(event) => {
                 event.stopPropagation();
-                ctx.onOpenThread(createdThread.targetThreadId);
+                actions.onOpenThread(createdThread.targetThreadId);
               }}
               onKeyDown={stopRowToggle}
             >
@@ -676,7 +685,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               aria-label={gt("Open subagent thread")}
               onClick={(event) => {
                 event.stopPropagation();
-                ctx.onOpenThread(notifiedSubagentThreadId);
+                actions.onOpenThread(notifiedSubagentThreadId);
               }}
               onKeyDown={stopRowToggle}
             >
@@ -733,7 +742,7 @@ function WorkEntryLogRow(props: WorkEntryRowProps) {
               environmentId={ctx.activeThreadEnvironmentId}
               cwd={ctx.markdownCwd}
               workspaceRoot={workspaceRoot}
-              onOpenToolDiff={ctx.onOpenToolDiff}
+              onOpenToolDiff={actions.onOpenToolDiff}
               onImageExpand={expandImage}
               source={ctx.turnItemSource}
             />

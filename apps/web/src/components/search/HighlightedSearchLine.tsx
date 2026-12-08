@@ -1,11 +1,38 @@
-import { getFiletypeFromFileName } from "@pierre/diffs";
 import type { ProjectContentMatch } from "@t3tools/contracts";
 import { memo, Suspense, use, type CSSProperties } from "react";
 
-import { resolveDiffThemeName } from "~/lib/diffRendering";
-import { getSyntaxHighlighterPromise } from "~/lib/syntaxHighlighting";
+import { resolveDiffThemeName } from "~/lib/diffThemeNames";
+import { getSyntaxHighlighterPromise, resolveFiletypeFromFileName } from "~/lib/syntaxHighlighting";
 
 import { RenderErrorBoundary } from "../RenderErrorBoundary";
+
+const MAX_SEARCH_HIGHLIGHTER_CACHE_ENTRIES = 256;
+const searchLineHighlighterCache = new Map<
+  string,
+  Promise<{
+    readonly language: string;
+    readonly highlighter: Awaited<ReturnType<typeof getSyntaxHighlighterPromise>>;
+  }>
+>();
+
+function getSearchLineHighlighterPromise(path: string) {
+  const cached = searchLineHighlighterCache.get(path);
+  if (cached) return cached;
+  if (searchLineHighlighterCache.size >= MAX_SEARCH_HIGHLIGHTER_CACHE_ENTRIES) {
+    searchLineHighlighterCache.clear();
+  }
+  const promise = resolveFiletypeFromFileName(path)
+    .then(async (language) => ({
+      language,
+      highlighter: await getSyntaxHighlighterPromise(language),
+    }))
+    .catch((error) => {
+      searchLineHighlighterCache.delete(path);
+      throw error;
+    });
+  searchLineHighlighterCache.set(path, promise);
+  return promise;
+}
 
 interface Range {
   readonly start: number;
@@ -141,12 +168,12 @@ function firstLineTokens(
 
 function SyntaxHighlightedTokens(props: {
   readonly line: string;
-  readonly language: string;
+  readonly path: string;
   readonly ranges: ReadonlyArray<Range>;
   readonly theme: "light" | "dark";
 }) {
-  const highlighter = use(getSyntaxHighlighterPromise(props.language));
-  const tokens = firstLineTokens(highlighter, props.line, props.language, props.theme);
+  const { language, highlighter } = use(getSearchLineHighlighterPromise(props.path));
+  const tokens = firstLineTokens(highlighter, props.line, language, props.theme);
 
   return tokens ? (
     <HighlightedTokens line={props.line} ranges={props.ranges} tokens={tokens} />
@@ -178,7 +205,7 @@ export const HighlightedSearchLine = memo(function HighlightedSearchLine(props: 
       <Suspense fallback={fallback}>
         <SyntaxHighlightedTokens
           line={props.match.lineContent}
-          language={getFiletypeFromFileName(props.path)}
+          path={props.path}
           ranges={ranges}
           theme={props.theme}
         />

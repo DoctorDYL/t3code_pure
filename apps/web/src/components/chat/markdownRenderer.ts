@@ -4,7 +4,7 @@ import { urlAttributes } from "html-url-attributes";
 import type { ReactElement } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 
-import { wordsHast, type WordsHastOptions } from "../../markdown/wordsHast";
+import { isWordsReady, wordsHast, type WordsHastOptions } from "../../markdown/wordsHast";
 
 export type MarkdownUrlTransform = (url: string, key: string, node: Element) => string;
 
@@ -67,14 +67,16 @@ export function createMarkdownRenderer({
     }
   };
 
-  const parse = (text: string): Rendered => {
+  const parse = (text: string, ready = isWordsReady()): Rendered => {
     const key = keyPrefix + text;
-    const cached = rendered.get(key);
-    if (cached !== undefined) {
-      // Refresh its place in the eviction order.
-      rendered.delete(key);
-      rendered.set(key, cached);
-      return cached;
+    if (ready) {
+      const cached = rendered.get(key);
+      if (cached !== undefined) {
+        // Refresh its place in the eviction order.
+        rendered.delete(key);
+        rendered.set(key, cached);
+        return cached;
+      }
     }
     const tree = wordsHast(text, markdown);
     prepare(tree);
@@ -95,6 +97,7 @@ export function createMarkdownRenderer({
         passNode: true,
       })),
     remember(text: string, entry: Rendered) {
+      if (!isWordsReady()) return;
       const key = keyPrefix + text;
       if (!rendered.has(key)) remember(key, entry);
     },

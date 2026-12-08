@@ -1,8 +1,12 @@
 import { getFiletypeFromFileName } from "@pierre/diffs";
-import { describe, expect, it } from "vite-plus/test";
+import { beforeAll, describe, expect, it } from "vite-plus/test";
 
-import { getSyntaxHighlighterPromise } from "./syntaxHighlighting";
+import { ensureSyntaxHighlightingReady, getSyntaxHighlighterPromise } from "./syntaxHighlighting";
 import { DIFF_THEME_NAMES } from "./diffRendering";
+
+beforeAll(async () => {
+  await ensureSyntaxHighlightingReady();
+});
 
 describe("dialect file types", () => {
   it.each([

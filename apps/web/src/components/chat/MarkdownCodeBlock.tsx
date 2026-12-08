@@ -1,17 +1,11 @@
 import { useGT } from "gt-react";
 import { PlayIcon, WrapTextIcon, CheckIcon, CopyIcon } from "lucide-react";
-import { toHtml } from "hast-util-to-html";
-import React, { use, useEffect, useState, type ReactNode } from "react";
+import React, { lazy, useState, type ReactNode } from "react";
 
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useClientSettings } from "../../hooks/useSettings";
-import type { DiffThemeName } from "../../lib/diffRendering";
-import {
-  createIncrementalHighlightedDocument,
-  highlightCodeToHast,
-} from "../../lib/incrementalHighlighting";
+import type { DiffThemeName } from "../../lib/diffThemeNames";
 import { LRUCache } from "../../lib/lruCache";
-import { getSyntaxHighlighterPromise } from "../../lib/syntaxHighlighting";
 import { cn } from "../../lib/utils";
 import {
   hasSpecificPierreIconForFileName,
@@ -19,7 +13,6 @@ import {
 } from "../../pierre-icons";
 import { Button } from "../ui/button";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { HighlightedCodeLines } from "./HighlightedCodeLines";
 import {
   createHighlightCacheKey,
   estimateHighlightedSize,
@@ -28,6 +21,8 @@ import {
 import { reportMarkdownActionFailure } from "./markdownActionFailure";
 import { PierreEntryIcon } from "./PierreEntryIcon";
 
+const LazyUncachedShikiCodeBlock = lazy(() => import("./MarkdownCodeBlockHighlighted"));
+
 const MAX_HIGHLIGHT_CACHE_ENTRIES = 500;
 const MAX_HIGHLIGHT_CACHE_MEMORY_BYTES = 50 * 1024 * 1024;
 
@@ -35,6 +30,14 @@ const highlightedCodeCache = new LRUCache<string>(
   MAX_HIGHLIGHT_CACHE_ENTRIES,
   MAX_HIGHLIGHT_CACHE_MEMORY_BYTES,
 );
+
+function cacheHighlightedHtml(cacheKey: string, highlightedHtml: string) {
+  highlightedCodeCache.set(
+    cacheKey,
+    highlightedHtml,
+    estimateHighlightedSize(highlightedHtml, cacheKey),
+  );
+}
 
 const THREAD_FIND_IGNORE_PROPS = {
   "data-thread-find-ignore": "",
@@ -301,74 +304,14 @@ export function SuspenseShikiCodeBlock({
   }
 
   return (
-    <UncachedShikiCodeBlock
+    <LazyUncachedShikiCodeBlock
       code={code}
       language={language}
       themeName={themeName}
       cacheKey={cacheKey}
       isStreaming={isStreaming}
       preserveLines={isStreaming || hasStreamed}
+      onCacheHtml={cacheHighlightedHtml}
     />
-  );
-}
-
-interface UncachedShikiCodeBlockProps {
-  code: string;
-  language: string;
-  themeName: DiffThemeName;
-  cacheKey: string;
-  isStreaming: boolean;
-  preserveLines: boolean;
-}
-
-function UncachedShikiCodeBlock({
-  code,
-  language,
-  themeName,
-  cacheKey,
-  isStreaming,
-  preserveLines,
-}: UncachedShikiCodeBlockProps) {
-  const highlighter = use(getSyntaxHighlighterPromise(language));
-  const incrementalHighlight = preserveLines
-    ? createIncrementalHighlightedDocument(highlighter, language, themeName)
-    : null;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- disposes the incremental Shiki highlighter when it is replaced or the block unmounts
-  useEffect(() => () => incrementalHighlight?.dispose(), [incrementalHighlight]);
-  const highlighted = (() => {
-    const result = (() => {
-      try {
-        if (incrementalHighlight) return incrementalHighlight(code);
-        return preserveLines
-          ? highlightCodeToHast(highlighter, code, language, themeName)
-          : highlighter.codeToHtml(code, { lang: language, theme: themeName });
-      } catch (error) {
-        console.warn(
-          `Code highlighting failed for language "${language}", falling back to plain text.`,
-          error instanceof Error ? error.message : error,
-        );
-        return preserveLines
-          ? highlightCodeToHast(highlighter, code, "text", themeName)
-          : highlighter.codeToHtml(code, { lang: "text", theme: themeName });
-      }
-    })();
-    // A finished block is cached for the next mount; a streaming one is still changing.
-    if (!isStreaming) {
-      const highlightedHtml = typeof result === "string" ? result : toHtml(result);
-      highlightedCodeCache.set(
-        cacheKey,
-        highlightedHtml,
-        estimateHighlightedSize(highlightedHtml, cacheKey),
-      );
-    }
-    return result;
-  })();
-
-  return typeof highlighted === "string" ? (
-    <div className="chat-markdown-shiki" dangerouslySetInnerHTML={{ __html: highlighted }} />
-  ) : (
-    <div className="chat-markdown-shiki">
-      <HighlightedCodeLines root={highlighted} />
-    </div>
   );
 }

@@ -6,7 +6,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { Link, Navigate, useNavigate } from "@tanstack/react-router";
 import { T } from "gt-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef } from "react";
 
 import ChatView from "./ChatView";
 import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
@@ -31,6 +31,31 @@ import {
   type ThreadRouteTarget,
 } from "../threadRoutes";
 
+const handoffKeyCache = new Map<string, { threadKey: string; key: string } | null>();
+
+function resolveHandoffKey(
+  slotId: string,
+  draftId: string | null,
+  draftSessionPresent: boolean,
+  draftRedirect: ScopedThreadRef | null,
+  serverThreadRef: ScopedThreadRef | null,
+  serverThreadDraftId: string | null,
+): { threadKey: string; key: string } | null {
+  const handoffKey = handoffKeyCache.get(slotId) ?? null;
+  const nextHandoffKey =
+    draftId !== null && !draftSessionPresent && draftRedirect
+      ? handoffKey?.key === draftId
+        ? handoffKey
+        : { threadKey: scopedThreadKey(draftRedirect), key: draftId }
+      : serverThreadRef && handoffKey?.threadKey === scopedThreadKey(serverThreadRef)
+        ? handoffKey
+        : serverThreadRef && serverThreadDraftId
+          ? { threadKey: scopedThreadKey(serverThreadRef), key: serverThreadDraftId }
+          : null;
+  handoffKeyCache.set(slotId, nextHandoffKey);
+  return nextHandoffKey;
+}
+
 /**
  * Keeps the family of an open thread the shell leaves out (an older settled thread) in the shell
  * rows until the route leaves it, so every reader of its shell row finds it.
@@ -38,15 +63,29 @@ import {
 export function useOpenThreadFamily(threadRef: ScopedThreadRef | null, missing: boolean) {
   const key = threadRef === null ? null : scopedThreadKey(threadRef);
   // Sticks to the route thread, so the row the family brings in does not release it.
-  const [mountedKey, setMountedKey] = useState<string | null>(null);
-  const nextKey = missing || mountedKey === key ? key : null;
-  if (nextKey !== mountedKey) setMountedKey(nextKey);
+  const mountedRef = useRef<{ readonly key: string; readonly unmount: () => void } | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds the open thread's family in the thread family registry until the route leaves it
   useEffect(() => {
-    const ref = mountedKey === null ? null : parseScopedThreadKey(mountedKey);
+    if (mountedRef.current && mountedRef.current.key !== key) {
+      mountedRef.current.unmount();
+      mountedRef.current = null;
+    }
+    if (key === null || !missing || mountedRef.current?.key === key) return;
+    const ref = parseScopedThreadKey(key);
     if (ref === null) return;
-    return threadFamilies.mount(appAtomRegistry, ref.environmentId, ref.threadId);
-  }, [mountedKey]);
+    mountedRef.current = {
+      key,
+      unmount: threadFamilies.mount(appAtomRegistry, ref.environmentId, ref.threadId),
+    };
+  }, [key, missing]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases the mounted thread family when the route unmounts
+  useEffect(
+    () => () => {
+      mountedRef.current?.unmount();
+      mountedRef.current = null;
+    },
+    [],
+  );
 }
 
 /**
@@ -85,22 +124,24 @@ export function ThreadRouteView({
   const serverThreadDraftId = useComposerDraftStore((store) =>
     serverThreadRef ? store.getDraftIdByRef(serverThreadRef) : null,
   );
+  const slotId = useId();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases this route instance's draft handoff key cache on unmount
+  useEffect(
+    () => () => {
+      handoffKeyCache.delete(slotId);
+    },
+    [slotId],
+  );
   // The ChatView that carried a draft keeps its key through the redirect to its thread, and only
   // until the route leaves that thread, so later visits reuse the shared unkeyed ChatView.
-  const [handoffKey, setHandoffKey] = useState<{ threadKey: string; key: string } | null>(null);
-  const nextHandoffKey =
-    draftId !== null && draftSession === null && draftRedirect
-      ? handoffKey?.key === draftId
-        ? handoffKey
-        : { threadKey: scopedThreadKey(draftRedirect), key: draftId }
-      : serverThreadRef && handoffKey?.threadKey === scopedThreadKey(serverThreadRef)
-        ? handoffKey
-        : serverThreadRef && serverThreadDraftId
-          ? { threadKey: scopedThreadKey(serverThreadRef), key: serverThreadDraftId }
-          : null;
-  if (nextHandoffKey !== handoffKey) {
-    setHandoffKey(nextHandoffKey);
-  }
+  const nextHandoffKey = resolveHandoffKey(
+    slotId,
+    draftId,
+    draftSession !== null,
+    draftRedirect,
+    serverThreadRef,
+    serverThreadDraftId,
+  );
   const environmentHasDraftThreads = useComposerDraftStore((store) =>
     serverThreadRef ? store.hasDraftThreadsInEnvironment(serverThreadRef.environmentId) : false,
   );

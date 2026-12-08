@@ -4,7 +4,7 @@ import {
   scopedThreadKey,
   scopeThreadRef,
 } from "@t3tools/client-runtime/environment";
-import { useState } from "react";
+import { useEffect, useId } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import type { TerminalContextSelection } from "../../lib/terminalContext";
@@ -19,6 +19,21 @@ import {
   PersistentThreadTerminalDrawer,
   type PersistentTerminalLaunchContext,
 } from "../PersistentThreadTerminals";
+
+const mountedTerminalThreadKeysCache = new Map<string, string[]>();
+
+function resolveMountedTerminalThreadKeys(
+  slotId: string,
+  input: Omit<Parameters<typeof reconcileMountedTerminalThreadIds>[0], "currentThreadIds">,
+): string[] {
+  const currentThreadIds = mountedTerminalThreadKeysCache.get(slotId) ?? [];
+  const next = reconcileMountedTerminalThreadIds({
+    ...input,
+    currentThreadIds,
+  });
+  mountedTerminalThreadKeysCache.set(slotId, next);
+  return next;
+}
 
 interface ChatTerminalDrawersProps {
   readonly activeThreadKey: string | null;
@@ -40,6 +55,14 @@ interface ChatTerminalDrawersProps {
  */
 export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
   const { activeThreadKey } = props;
+  const slotId = useId();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases this mounted drawer cache slot on unmount
+  useEffect(
+    () => () => {
+      mountedTerminalThreadKeysCache.delete(slotId);
+    },
+    [slotId],
+  );
   const openTerminalThreadKeys = useTerminalUiStateStore(
     useShallow((state) =>
       Object.entries(state.terminalUiStateByThreadKey).flatMap(
@@ -63,26 +86,16 @@ export function ChatTerminalDrawers(props: ChatTerminalDrawersProps) {
     activeThreadKey,
     panelAnimationDurationMs,
   );
-  const [mountedTerminalThreadKeys, setMountedTerminalThreadKeys] = useState<string[]>([]);
   const existingOpenTerminalThreadKeys = (() => {
     const existingThreadKeys = new Set<string>([...serverThreadKeys, ...draftThreadKeys]);
     return openTerminalThreadKeys.filter((nextThreadKey) => existingThreadKeys.has(nextThreadKey));
   })();
-  const reconciledMountedTerminalThreadKeys = reconcileMountedTerminalThreadIds({
-    currentThreadIds: mountedTerminalThreadKeys,
+  const mountedTerminalThreadKeys = resolveMountedTerminalThreadKeys(slotId, {
     openThreadIds: existingOpenTerminalThreadKeys,
     activeThreadId: activeThreadKey,
     activeThreadTerminalOpen: activeTerminalDrawerPresence.present,
     maxHiddenThreadCount: MAX_HIDDEN_MOUNTED_TERMINAL_THREADS,
   });
-  if (
-    reconciledMountedTerminalThreadKeys.length !== mountedTerminalThreadKeys.length ||
-    reconciledMountedTerminalThreadKeys.some(
-      (threadKey, index) => threadKey !== mountedTerminalThreadKeys[index],
-    )
-  ) {
-    setMountedTerminalThreadKeys(reconciledMountedTerminalThreadKeys);
-  }
   const mountedTerminalThreadRefs = mountedTerminalThreadKeys.flatMap((mountedThreadKey) => {
     const mountedThreadRef = parseScopedThreadKey(mountedThreadKey);
     return mountedThreadRef ? [{ key: mountedThreadKey, threadRef: mountedThreadRef }] : [];

@@ -87,6 +87,7 @@ const unitTestProject = {
     hookTimeout: 15_000,
     testTimeout: 15_000,
     setupFiles: [
+      "./test/wordsSetup.ts",
       "../../packages/shared/src/testing/longTempDir.ts",
       "../../packages/shared/src/testing/providerEnv.ts",
       "../../packages/shared/src/testing/gitEnv.ts",
@@ -132,7 +133,7 @@ const browserTestProject = {
     include: ["src/**/*.browser.test.{ts,tsx}"],
     hookTimeout: 15_000,
     testTimeout: 15_000,
-    setupFiles: ["./test/browserSetup.ts"],
+    setupFiles: ["./test/wordsSetup.ts", "./test/browserSetup.ts"],
     api: { port: browserTestApiPort, strictPort: false },
     browser: {
       enabled: true,
@@ -434,6 +435,52 @@ export default defineConfig(({ command }) => {
             asset.originalFileNames.some((path) => /[/\\]pdfjs-dist[/\\]wasm[/\\]/.test(path))
               ? `assets/pdfjs-${pdfjsPkg.version}/[name][extname]`
               : "assets/[name]-[hash][extname]",
+          codeSplitting: {
+            includeDependenciesRecursively: false,
+            minSize: 20_000,
+            groups: [
+              {
+                name: "vendor-react",
+                test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+                priority: 40,
+              },
+              {
+                name: "vendor-router",
+                test: /[\\/]node_modules[\\/]@tanstack[\\/]/,
+                priority: 35,
+              },
+              {
+                name: "vendor-effect",
+                test: /[\\/]node_modules[\\/](?:effect|@effect)[\\/]/,
+                priority: 35,
+              },
+              {
+                name: "vendor-tiptap",
+                test: /[\\/]node_modules[\\/](?:@tiptap|prosemirror-[^\\/]+)[\\/]/,
+                priority: 35,
+              },
+              {
+                name: "vendor-ui",
+                test: /[\\/]node_modules[\\/](?:@base-ui|lucide-react|@floating-ui)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: "vendor-pierre",
+                test: /[\\/]node_modules[\\/]@pierre[\\/]diffs[\\/]/,
+                priority: 30,
+              },
+              {
+                name: "vendor-words",
+                test: /[\\/]node_modules[\\/]@pierre[\\/]words[\\/]/,
+                priority: 30,
+              },
+              {
+                name: "vendor-clerk",
+                test: /[\\/]node_modules[\\/]@clerk[\\/]/,
+                priority: 30,
+              },
+            ],
+          },
         },
       },
     },

@@ -1,10 +1,5 @@
 import type { Element, ElementContent, Root, Text } from "hast";
-import {
-  init as initWords,
-  renderToHtml as wordsRenderToHtml,
-  type RenderOptions as WordsRenderOptions,
-} from "@pierre/words/core";
-import wordsWasm from "@pierre/words/wasm";
+import type { RenderOptions as WordsRenderOptions } from "@pierre/words/core";
 import { decodeHTML, decodeHTMLAttribute } from "entities";
 import { find, html as htmlSchema, svg as svgSchema } from "property-information";
 import { resolveCodexArtifactTemplate } from "@t3tools/shared/codexArtifactTemplates";
@@ -89,19 +84,60 @@ type RenderOptions = Omit<WordsRenderOptions, "frontmatter">;
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
 
-// Browsers can disable WebAssembly (JIT off by policy, CSP); renderToHtml then falls back below.
-try {
-  initWords(new WebAssembly.Module(wordsWasm));
-} catch {}
+type WordsRenderToHtml = (markdown: string, options?: RenderOptions) => Uint8Array;
+
+let loadedWordsRenderToHtml: WordsRenderToHtml | null = null;
+let wordsLoadPromise: Promise<void> | null = null;
+const wordsReadyListeners = new Set<() => void>();
+
+export function isWordsReady(): boolean {
+  return loadedWordsRenderToHtml !== null;
+}
+
+export function subscribeWordsReady(listener: () => void): () => void {
+  wordsReadyListeners.add(listener);
+  return () => {
+    wordsReadyListeners.delete(listener);
+  };
+}
+
+/** Loads `@pierre/words/core` and compiles its WASM module asynchronously once. */
+export function ensureWordsReady(): Promise<void> {
+  if (loadedWordsRenderToHtml !== null) return Promise.resolve();
+  if (wordsLoadPromise) return wordsLoadPromise;
+  wordsLoadPromise = Promise.all([import("@pierre/words/core"), import("@pierre/words/wasm")])
+    .then(async ([core, wasmModule]) => {
+      const wasmBytes = wasmModule.default;
+      // Browsers can disable WebAssembly (JIT off by policy, CSP); renderToHtml then falls back below.
+      try {
+        core.init(await WebAssembly.compile(wasmBytes));
+        loadedWordsRenderToHtml = core.renderToHtml;
+      } catch {
+        try {
+          core.init(new WebAssembly.Module(wasmBytes));
+          loadedWordsRenderToHtml = core.renderToHtml;
+        } catch {}
+      }
+      for (const listener of wordsReadyListeners) listener();
+      wordsReadyListeners.clear();
+    })
+    .catch(() => {
+      wordsLoadPromise = null;
+    });
+  return wordsLoadPromise;
+}
 
 function renderToHtml(markdown: string, options: RenderOptions): Uint8Array {
-  try {
-    return wordsRenderToHtml(markdown, options);
-  } catch {
-    return encoder.encode(
-      `<p>${markdown.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll("\n", "<br>")}</p>`,
-    );
+  if (loadedWordsRenderToHtml !== null) {
+    try {
+      return loadedWordsRenderToHtml(markdown, options);
+    } catch {}
+  } else {
+    void ensureWordsReady();
   }
+  return encoder.encode(
+    `<p>${markdown.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll("\n", "<br>")}</p>`,
+  );
 }
 
 const decode = (value: string) => (value.includes("&") ? decodeHTML(value) : value);

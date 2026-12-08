@@ -10,7 +10,11 @@ import { InlineButton } from "../ui/button";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { ToolActivityIconView, type WorkEntryIconName } from "./TimelineToolActivityIcon";
-import { TimelineRowCtx } from "./timelineRowContext";
+import {
+  TimelineRowApprovalsCtx,
+  TimelineRowCtx,
+  useTimelineRowActions,
+} from "./timelineRowContext";
 import { WorkLogRow } from "./WorkLog";
 
 const APPROVAL_PRESENTATION = {
@@ -45,7 +49,9 @@ export const TimelinePendingApprovalRow = memo(function TimelinePendingApprovalR
 }: {
   approval: PendingApproval;
 }) {
-  const { respondingRequestIds, canOperateThread, onRespondToApproval } = use(TimelineRowCtx);
+  const { canOperateThread } = use(TimelineRowCtx);
+  const { respondingRequestIds } = use(TimelineRowApprovalsCtx);
+  const { onRespondToApproval } = useTimelineRowActions();
   const m = useMessages();
   const presentation = APPROVAL_PRESENTATION[approval.requestKind];
   const canRespond = approval.responseCapability === "live";

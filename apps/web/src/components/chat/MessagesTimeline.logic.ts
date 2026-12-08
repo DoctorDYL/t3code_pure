@@ -2950,3 +2950,75 @@ export function sameRowsInput(
   }
   return Object.keys(left).length === Object.keys(right).length;
 }
+
+export interface ScopedTimelineDisclosures {
+  readonly identity: string;
+  readonly runs: ReadonlySet<RunId>;
+  readonly workGroups: ReadonlySet<string>;
+  readonly attempts: ReadonlySet<RunAttemptId>;
+}
+
+const EMPTY_RUN_IDS: ReadonlySet<RunId> = new Set();
+const EMPTY_WORK_GROUP_IDS: ReadonlySet<string> = new Set();
+const EMPTY_ATTEMPT_IDS: ReadonlySet<RunAttemptId> = new Set();
+
+export function createScopedTimelineDisclosures(
+  identity: string,
+  remembered?: {
+    readonly runs?: ReadonlySet<RunId>;
+    readonly workGroups?: ReadonlySet<string>;
+    readonly attempts?: ReadonlySet<RunAttemptId>;
+  },
+): ScopedTimelineDisclosures {
+  return {
+    identity,
+    runs: remembered?.runs ?? EMPTY_RUN_IDS,
+    workGroups: remembered?.workGroups ?? EMPTY_WORK_GROUP_IDS,
+    attempts: remembered?.attempts ?? EMPTY_ATTEMPT_IDS,
+  };
+}
+
+/**
+ * Derives thread-scoped disclosure sets in render without calling setState when
+ * `identity` switches to a different thread.
+ */
+export function resolveScopedTimelineDisclosures(
+  current: ScopedTimelineDisclosures | null,
+  identity: string,
+  remembered?: {
+    readonly runs?: ReadonlySet<RunId>;
+    readonly workGroups?: ReadonlySet<string>;
+    readonly attempts?: ReadonlySet<RunAttemptId>;
+  },
+): ScopedTimelineDisclosures {
+  if (current !== null && current.identity === identity) return current;
+  return createScopedTimelineDisclosures(identity, remembered);
+}
+
+export interface ScopedPlayingAudioRows {
+  readonly identity: string;
+  readonly rows: ReadonlyMap<HTMLAudioElement, string>;
+}
+
+export const EMPTY_PLAYING_AUDIO_ROWS: ReadonlyMap<HTMLAudioElement, string> = new Map();
+
+export function resolveScopedPlayingAudioRows(
+  current: ScopedPlayingAudioRows | null,
+  identity: string,
+): ReadonlyMap<HTMLAudioElement, string> {
+  return current !== null && current.identity === identity
+    ? current.rows
+    : EMPTY_PLAYING_AUDIO_ROWS;
+}
+
+export interface ScopedFullscreenAppRow {
+  readonly identity: string;
+  readonly rowId: string | null;
+}
+
+export function resolveScopedFullscreenAppRowId(
+  current: ScopedFullscreenAppRow | null,
+  identity: string,
+): string | null {
+  return current !== null && current.identity === identity ? current.rowId : null;
+}
