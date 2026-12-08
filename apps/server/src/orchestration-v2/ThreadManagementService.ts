@@ -30,6 +30,7 @@ import {
   type OrchestrationV2CreationSource,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Run,
+  type OrchestrationV2RuntimeRequest,
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadTranscript,
@@ -203,12 +204,19 @@ export interface ThreadManagementWaitInput {
    * its agent waits to be woken, and submit it from a later turn.
    */
   readonly untilOutput?: boolean;
+  /**
+   * Also settle immediately when the run blocks on human approval or user input
+   * (`run.status === "waiting"` or a live pending runtime request).
+   */
+  readonly stopOnBlocked?: boolean;
 }
 
 export interface ThreadManagementWaitResult {
   readonly threadId: ThreadId;
   readonly run: OrchestrationV2Run | null;
   readonly timedOut: boolean;
+  /** True when `stopOnBlocked` woke the wait because the thread has a pending approval or user input. */
+  readonly blocked?: boolean;
   /** With `untilDelegatedWorkSettled`, once settled: the run with the thread's final answer. */
   readonly resultRun?: OrchestrationV2Run;
 }
@@ -1125,19 +1133,22 @@ const make = Effect.gen(function* () {
         threadId: input.threadId,
         cause,
       });
+    const stopOnBlocked = input.stopOnBlocked === true;
+    const waitSlices = stopOnBlocked ? (["runs", "runtimeRequests"] as const) : (["runs"] as const);
     // Taken before the first read, so a run update between that read and
     // the subscription below still replays.
     const afterSequence = yield* orchestrator
       .getThreadEventSequence(input.threadId)
       .pipe(Effect.mapError(loadError));
-    const readRuns = getProjectThreadRecords(
+    const readWaitRecords = getProjectThreadRecords(
       input,
-      ["runs"],
+      waitSlices,
       input.runId === undefined
         ? undefined
         : { runIds: [input.runId], includeRestartContinuations: true },
-    ).pipe(Effect.map(({ runs }) => runs));
-    const runs = yield* readRuns;
+    );
+    const target = yield* readWaitRecords;
+    const runs = target.runs;
     const selectedRun =
       input.runId === undefined
         ? (latestUnheldRun(runs) ?? undefined)
@@ -1155,7 +1166,10 @@ const make = Effect.gen(function* () {
     // so a cut run is not the answer while its continuation is pending.
     // Runs per matching event and is already covered by the waitForThread span.
     let targetRunId = selectedRun.id;
-    const outcome = Effect.fnUntraced(function* (runs: ReadonlyArray<OrchestrationV2Run>) {
+    const outcome = Effect.fnUntraced(function* (
+      runs: ReadonlyArray<OrchestrationV2Run>,
+      runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>,
+    ) {
       const found = runs.find((candidate) => candidate.id === targetRunId);
       if (found === undefined) {
         return yield* new ThreadManagementRunNotFoundError({
@@ -1177,7 +1191,21 @@ const make = Effect.gen(function* () {
         run.status === "completed" &&
         run.outputSchema !== undefined &&
         run.output === undefined;
-      return { run, pending, settled: isTerminalRunStatus(run.status) && !pending && !owesOutput };
+      const hasLivePendingRequest =
+        stopOnBlocked &&
+        runtimeRequests.some(
+          (request) => request.status === "pending" && request.responseCapability.type === "live",
+        );
+      const blocked =
+        stopOnBlocked &&
+        !isTerminalRunStatus(run.status) &&
+        (run.status === "waiting" || hasLivePendingRequest);
+      return {
+        run,
+        pending,
+        blocked,
+        settled: (isTerminalRunStatus(run.status) && !pending && !owesOutput) || blocked,
+      };
     });
     const untilDelegatedWorkSettled = input.untilDelegatedWorkSettled === true;
     const delegatedWorkResult = Effect.gen(function* () {
@@ -1271,14 +1299,26 @@ const make = Effect.gen(function* () {
     });
     const evaluate = Effect.fn("orchestrationV2.threadManagement.evaluate")(function* (
       runs: ReadonlyArray<OrchestrationV2Run>,
+      runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>,
     ) {
-      const current = yield* outcome(runs);
+      const current = yield* outcome(runs, runtimeRequests);
+      if (current.blocked) {
+        return { ...current, resultRun: undefined };
+      }
       if (!current.settled || !untilDelegatedWorkSettled) {
         return { ...current, resultRun: undefined };
       }
       // A named run removed before it started has no work; another run's reply is not its answer.
       if (input.runId !== undefined && neverStarted(current.run)) {
         return { ...current, resultRun: current.run };
+      }
+      if (
+        stopOnBlocked &&
+        runtimeRequests.some(
+          (request) => request.status === "pending" && request.responseCapability.type === "live",
+        )
+      ) {
+        return { ...current, blocked: true, settled: true, resultRun: undefined };
       }
       const resultRun = yield* delegatedWorkResult;
       return { ...current, settled: resultRun !== undefined, resultRun };
@@ -1287,9 +1327,10 @@ const make = Effect.gen(function* () {
       threadId: input.threadId,
       run: current.run,
       timedOut: !current.settled,
+      ...(current.blocked ? { blocked: true } : {}),
       ...(current.resultRun === undefined ? {} : { resultRun: current.resultRun }),
     });
-    const initial = yield* evaluate(runs);
+    const initial = yield* evaluate(target.runs, target.runtimeRequests);
     if (initial.settled) return settledResult(initial);
 
     // A declined continuation records no event, so its effect settling wakes
@@ -1300,6 +1341,7 @@ const make = Effect.gen(function* () {
           [
             "run.updated",
             "thread.deleted",
+            ...(stopOnBlocked ? (["runtime-request.updated"] as const) : []),
             ...(input.untilOutput === true ? (["run.output-submitted"] as const) : []),
             // What delegated work reads besides runs: tasks and their
             // deliveries, and a provider thread's background tasks.
@@ -1330,7 +1372,11 @@ const make = Effect.gen(function* () {
         ? Stream.fromEffect(orchestrator.awaitRestartContinuation(initial.run))
         : Stream.empty,
     ).pipe(
-      Stream.mapEffect(() => readRuns.pipe(Effect.flatMap(evaluate))),
+      Stream.mapEffect(() =>
+        readWaitRecords.pipe(
+          Effect.flatMap((current) => evaluate(current.runs, current.runtimeRequests)),
+        ),
+      ),
       Stream.filter((current) => current.settled),
       Stream.runHead,
       Effect.timeoutOption(Duration.millis(Math.max(1, input.timeoutMs))),
@@ -1340,7 +1386,8 @@ const make = Effect.gen(function* () {
     // The run may have reached a terminal status while the timeout was
     // winning the race; the final projection read decides what actually
     // happened, so only a still-active run counts as timed out.
-    return settledResult(yield* readRuns.pipe(Effect.flatMap(evaluate)));
+    const finalRecords = yield* readWaitRecords;
+    return settledResult(yield* evaluate(finalRecords.runs, finalRecords.runtimeRequests));
   });
 
   const settleAfterRun: ThreadManagementServiceShape["settleAfterRun"] = Effect.fn(
