@@ -60,7 +60,6 @@ describe("Antigravity process environment", () => {
       AGY_ACP_ENABLE_OAUTH: "1",
       GEMINI_HOME: "/shared-gemini-home",
       gemini_home: "/alias-shared-home",
-      AGY_ACP_FORCE_FILE_STORAGE: "0",
       agy_cli_disable_auto_update: "0",
       BROWSER: "open-real-browser",
       browser: "another-real-browser",
@@ -89,15 +88,17 @@ describe("Antigravity process environment", () => {
         PATH: "/usr/bin",
         TMPDIR: "/var/folders/xy/T/",
         CUSTOM_SETTING: "keep-this",
-        SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
         GEMINI_HOME: profile.geminiHome,
-        AGY_ACP_FORCE_FILE_STORAGE: "1",
         AGY_CLI_DISABLE_AUTO_UPDATE: "true",
         BROWSER: profile.browserCommand,
         PYTHONUNBUFFERED: "1",
         ELECTRON_RUN_AS_NODE: "1",
       },
     });
+    expect(spawn.env?.SSH_CONNECTION).toBeUndefined();
+    expect(
+      Object.keys(spawn.env ?? {}).filter((key) => key.toUpperCase().startsWith("AGY_ACP_")),
+    ).toEqual([]);
   });
 
   it("passes only the configured method's credential and keeps the GCP pair out of the environment", () => {
@@ -139,12 +140,23 @@ describe("Antigravity process environment", () => {
     expect(business.GEMINI_API_KEY).toBeUndefined();
     expect(business.GOOGLE_API_KEY).toBeUndefined();
 
-    // Only the Google account method has the `--login` sign-in that works without the keyring.
-    for (const env of [geminiKey, vertexKey, business]) expect(env.SSH_CONNECTION).toBeUndefined();
-    expect(
-      spawnFor({ authMethod: "oauth-personal", apiKey: "", gcpProject: "", gcpLocation: "" })
-        .SSH_CONNECTION,
-    ).toBe("127.0.0.1 0 127.0.0.1 0");
+    const personal = spawnFor({
+      authMethod: "oauth-personal",
+      apiKey: "",
+      gcpProject: "",
+      gcpLocation: "",
+    });
+    for (const env of [geminiKey, vertexKey, business, personal]) {
+      expect(env.SSH_CONNECTION).toBeUndefined();
+    }
+
+    const sshSpawn = buildAntigravityAcpSpawnInput({
+      installation: { executablePath: "/usr/bin/agy" },
+      profile,
+      cwd: "/project",
+      baseEnv: { ...baseEnv, SSH_CONNECTION: "10.0.0.2 54321 10.0.0.1 22" },
+    });
+    expect(sshSpawn.env?.SSH_CONNECTION).toBe("10.0.0.2 54321 10.0.0.1 22");
   });
 });
 

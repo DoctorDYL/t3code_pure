@@ -210,7 +210,6 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     extendEnv: boolean | undefined;
     environment: Record<string, string | undefined>;
     profileDirectory: string | undefined;
-    forceFileStorage: string | undefined;
     credentialKeys: ReadonlyArray<string>;
     geminiApiKey: string | undefined;
     agent: boolean;
@@ -296,7 +295,6 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
         extendEnv: command.options.extendEnv,
         environment: Object.fromEntries(Object.keys(environment).map((name) => [name, env(name)])),
         profileDirectory: env("GEMINI_HOME"),
-        forceFileStorage: env("AGY_ACP_FORCE_FILE_STORAGE"),
         credentialKeys: Object.keys(environment).filter((key) =>
           blockedCredentialKeys.has(key.toUpperCase()),
         ),
@@ -447,6 +445,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           h.first.executablePath,
           h.second.executablePath,
         ]);
+        const ambientEnv = yield* HostProcess.Environment;
         for (const launch of agentLaunches) {
           expect(launch.args).toEqual([
             "acp",
@@ -456,7 +455,10 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             "antigravity-acp",
           ]);
           expect(launch.profileDirectory).toBe(h.profileDirectory);
-          expect(launch.forceFileStorage).toBe("1");
+          expect(launch.environment.SSH_CONNECTION).toBe(ambientEnv.SSH_CONNECTION);
+          expect(
+            Object.keys(launch.environment).some((key) => key.toUpperCase().startsWith("AGY_ACP_")),
+          ).toBe(false);
           expect(launch.extendEnv).toBe(false);
         }
         for (const launch of h.launches) expect(launch.credentialKeys).toEqual([]);
