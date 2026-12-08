@@ -231,7 +231,21 @@ const make = Effect.gen(function* () {
     "OrchestrationMilestones.start",
   )(function* () {
     yield* forkParked(
-      Stream.runForEach(engine.streamDomainEvents, handle).pipe(
+      Stream.runForEach(
+        Orchestrator.streamFilteredDomainEvents(engine, {
+          eventTypes: [
+            "run.updated",
+            "runtime-request.updated",
+            "thread.guest-share-updated",
+            "message.updated",
+          ],
+          filter: (event) =>
+            event.type !== "message.updated" ||
+            (event.payload.notification?.source?.kind === "monitor" &&
+              event.payload.notification.source.pullRequest !== undefined),
+        }),
+        handle,
+      ).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("orchestration milestone stream failed", { cause }),
         ),

@@ -735,3 +735,40 @@ it.effect("settles calls made after the coordinator's scope closes", () =>
     assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause));
   }),
 );
+
+it.effect("opens zero commit transactions for snapshots skipped by prepareSnapshot", () =>
+  Effect.gen(function* () {
+    let commits = 0;
+    const written: Array<string> = [];
+    const coordinator = yield* ProviderCommitBatch.make(
+      (work) =>
+        Effect.sync(() => {
+          commits++;
+        }).pipe(Effect.andThen(work)),
+      true,
+    );
+    const heldSnapshots = Array.from({ length: 100 }, (_, index) =>
+      snapshot("msg:held", `chunk-${index}`),
+    );
+    const finalSnapshot = snapshot("msg:held", "chunk-final");
+    yield* coordinator.consume(
+      Stream.fromIterable([...heldSnapshots, finalSnapshot]),
+      () => Effect.die("process must not run when prepareSnapshot is supplied for snapshots"),
+      Effect.succeed(false),
+      Effect.succeed(true),
+      undefined,
+      (raw) => {
+        if (raw.type === "message.updated" && raw.message.text !== "chunk-final") {
+          return Effect.succeed(null);
+        }
+        return Effect.succeed(
+          Effect.sync(() => {
+            if (raw.type === "message.updated") written.push(raw.message.text);
+          }),
+        );
+      },
+    );
+    assert.equal(commits, 1);
+    assert.deepEqual(written, ["chunk-final"]);
+  }),
+);

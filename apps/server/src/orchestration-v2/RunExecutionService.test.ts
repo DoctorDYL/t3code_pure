@@ -20,6 +20,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
   ProviderDriverKind,
+  ProjectId,
   ProviderInstanceId,
   ProviderSessionId,
   ProviderThreadId,
@@ -45,13 +46,16 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { CodexAppServerRequestError } from "effect-codex-app-server/errors";
+import * as SqlClient from "effect/sql/SqlClient";
 import { SqlError, classifySqliteError } from "effect/sql/SqlError";
 
 import { toPersistenceSqlError } from "../persistence/Errors.ts";
+import * as Sqlite from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import type { PendingOrchestrationEffectV2 } from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
+import * as EventStore from "./EventStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -59,6 +63,8 @@ import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
 import * as ProviderEventIngestor from "./ProviderEventIngestor.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as RunFinalizationService from "./RunFinalizationService.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
@@ -5285,4 +5291,439 @@ it.effect("drops a child's held text once the child is handed to another run", (
 
     assert.deepEqual(yield* Ref.get(staleWrites), []);
   }),
+);
+
+it.effect(
+  "opens zero SQLite write transactions for 100 consecutive held streaming deltas in paragraph mode",
+  () =>
+    Effect.gen(function* () {
+      const key = "held-streaming-zero-tx";
+      const ids = backgroundScenarioIds(key);
+      const now = yield* DateTime.now;
+      const txCountRef = yield* Ref.make(0);
+
+      const countedSqlLayer = Layer.effect(
+        SqlClient.SqlClient,
+        Effect.gen(function* () {
+          const base = yield* SqlClient.SqlClient;
+          return new Proxy(base, {
+            get(target, prop, receiver) {
+              if (prop === "withTransaction") {
+                return <R, E, A>(effect: Effect.Effect<A, E, R>) =>
+                  Ref.update(txCountRef, (count) => count + 1).pipe(
+                    Effect.andThen(target.withTransaction(effect)),
+                  );
+              }
+              return Reflect.get(target, prop, receiver);
+            },
+          });
+        }),
+      ).pipe(Layer.provide(Sqlite.layerMemory));
+
+      const storeLayers = Layer.mergeAll(
+        EventStore.layer,
+        ProjectionStore.layer,
+        TurnItemPositionStore.layer,
+      ).pipe(Layer.provideMerge(countedSqlLayer));
+      const eventSinkLayer = EventSink.layer.pipe(Layer.provideMerge(storeLayers));
+      const ingestorLayer = ProviderEventIngestor.layer.pipe(
+        Layer.provideMerge(eventSinkLayer),
+        Layer.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            ThreadCommandExecutor.layer,
+            Layer.mock(GitVcsDriver.GitVcsDriver)({}),
+            Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+              getInstance: () => Effect.undefined,
+            }),
+          ),
+        ),
+      );
+      const runtimeLayer = RunExecutionService.layer.pipe(
+        Layer.provideMerge(
+          Layer.mergeAll(
+            ingestorLayer,
+            McpAppModelContext.layerEmpty,
+            PreviewAgentActivity.layer,
+            Layer.mock(CheckpointService.CheckpointServiceV2)({
+              captureBaseline: () => Effect.void,
+            }),
+            IdAllocator.layer,
+            ThreadCommandExecutor.layer,
+            ServerSettings.layerTest({ responseStreamingMode: "paragraph" }),
+          ),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const runner = yield* RunExecutionService.RunExecutionServiceV2;
+        const providerInstanceId = ProviderInstanceId.make("codex");
+        const projectId = ProjectId.make(`project:${key}`);
+        const triggerMessageId = MessageId.make(`message:${key}:trigger`);
+        const providerSessionId = ProviderSessionId.make(`session:${key}`);
+        const appThread: OrchestrationV2AppThread = {
+          id: ids.threadId,
+          projectId,
+          title: "Held streaming tx test",
+          createdBy: "user",
+          creationSource: "web",
+          providerInstanceId,
+          modelSelection: { instanceId: providerInstanceId, model: "gpt-5" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          activeProviderThreadId: ids.providerThreadId,
+          lineage: { rootThreadId: ids.threadId, parentThreadId: null, relationshipToParent: null },
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+          deletedAt: null,
+          settledOverride: null,
+          settledAt: null,
+          snoozedUntil: null,
+          snoozedAt: null,
+          lastVisitedAt: null,
+        };
+        const providerThread: OrchestrationV2ProviderThread = {
+          id: ids.providerThreadId,
+          driver,
+          providerInstanceId,
+          providerSessionId,
+          appThreadId: ids.threadId,
+          ownerNodeId: null,
+          nativeThreadRef: null,
+          nativeConversationHeadRef: null,
+          status: "active",
+          firstRunOrdinal: 1,
+          lastRunOrdinal: 1,
+          handoffIds: [],
+          forkedFrom: null,
+          createdAt: now,
+          updatedAt: now,
+        };
+        const run: OrchestrationV2Run = {
+          id: ids.runId,
+          threadId: ids.threadId,
+          ordinal: 1,
+          providerInstanceId,
+          modelSelection: appThread.modelSelection,
+          providerThreadId: ids.providerThreadId,
+          userMessageId: triggerMessageId,
+          rootNodeId: ids.rootNodeId,
+          activeAttemptId: ids.attemptId,
+          status: "running",
+          queuePosition: null,
+          requestedAt: now,
+          startedAt: now,
+          completedAt: null,
+          checkpointId: null,
+          contextHandoffId: null,
+        };
+        const attempt: OrchestrationV2RunAttempt = {
+          id: ids.attemptId,
+          runId: ids.runId,
+          attemptOrdinal: 1,
+          rootNodeId: ids.rootNodeId,
+          providerInstanceId,
+          providerThreadId: ids.providerThreadId,
+          providerTurnId: ids.rootProviderTurnId,
+          reason: "initial",
+          status: "running",
+          startedAt: now,
+          completedAt: null,
+        };
+        const rootNode: OrchestrationV2ExecutionNode = {
+          id: ids.rootNodeId,
+          threadId: ids.threadId,
+          runId: ids.runId,
+          parentNodeId: null,
+          rootNodeId: ids.rootNodeId,
+          kind: "root_turn",
+          status: "running",
+          countsForRun: true,
+          providerThreadId: ids.providerThreadId,
+          providerTurnId: ids.rootProviderTurnId,
+          nativeItemRef: null,
+          runtimeRequestId: null,
+          checkpointScopeId: null,
+          startedAt: now,
+          completedAt: null,
+        };
+
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        // Seed thread, provider thread, run, attempt, and root node before measuring streaming deltas.
+        yield* eventSink.write({
+          events: [
+            {
+              id: yield* idAllocator.allocate.event({ threadId: ids.threadId }),
+              type: "thread.created",
+              threadId: ids.threadId,
+              occurredAt: now,
+              payload: appThread,
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId: ids.threadId }),
+              type: "provider-thread.updated",
+              threadId: ids.threadId,
+              occurredAt: now,
+              payload: providerThread,
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId: ids.threadId }),
+              type: "run.created",
+              threadId: ids.threadId,
+              runId: ids.runId,
+              occurredAt: now,
+              payload: run,
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId: ids.threadId }),
+              type: "run-attempt.created",
+              threadId: ids.threadId,
+              runId: ids.runId,
+              occurredAt: now,
+              payload: attempt,
+            },
+            {
+              id: yield* idAllocator.allocate.event({ threadId: ids.threadId }),
+              type: "node.updated",
+              threadId: ids.threadId,
+              runId: ids.runId,
+              nodeId: ids.rootNodeId,
+              occurredAt: now,
+              payload: rootNode,
+            },
+          ],
+        });
+
+        const providerEvents = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+        const subscribed = yield* Deferred.make<void>();
+        const ingestionDone = yield* Deferred.make<void>();
+        const heldDeltasConsumed = yield* Deferred.make<void>();
+        const toolItemCommitted = yield* Deferred.make<void>();
+        const finalAssistantCommitted = yield* Deferred.make<void>();
+        const messageId = MessageId.make(`message:${key}`);
+        const heldTurnItemId = TurnItemId.make(`item:${key}:assistant`);
+        const toolItemId = TurnItemId.make(`item:${key}:cmd`);
+        let pulledHeld = 0;
+
+        yield* eventSink.stream({ threadId: ids.threadId }).pipe(
+          Stream.runForEach((stored) => {
+            if (stored.event.type !== "turn-item.updated") return Effect.void;
+            if (stored.event.payload.id === toolItemId) {
+              return Deferred.succeed(toolItemCommitted, undefined).pipe(Effect.asVoid);
+            }
+            if (
+              stored.event.payload.id === heldTurnItemId &&
+              stored.event.payload.type === "assistant_message" &&
+              !stored.event.payload.streaming
+            ) {
+              return Deferred.succeed(finalAssistantCommitted, undefined).pipe(Effect.asVoid);
+            }
+            return Effect.void;
+          }),
+          Effect.forkScoped,
+        );
+
+        yield* runner.startRootRun({
+          commandId: CommandId.make(`command:${key}`),
+          appThread,
+          providerThread,
+          run,
+          attempt,
+          attemptId: ids.attemptId,
+          rootNode,
+          checkpointScope: {
+            id: CheckpointScopeId.make(`checkpoint-scope:${key}`),
+          } as OrchestrationV2CheckpointScope,
+          providerSessionId,
+          providerTurnOrdinal: 1,
+          session: {
+            events: Stream.empty,
+            subscribeEvents: Deferred.succeed(subscribed, undefined).pipe(
+              Effect.as({
+                events: Stream.fromQueue(providerEvents).pipe(
+                  Stream.tap((event) => {
+                    if (
+                      (event.type === "message.updated" && event.message.streaming) ||
+                      (event.type === "turn_item.updated" &&
+                        event.turnItem.id === heldTurnItemId &&
+                        event.turnItem.type === "assistant_message" &&
+                        event.turnItem.streaming)
+                    ) {
+                      pulledHeld++;
+                      if (pulledHeld === 200) {
+                        return Deferred.succeed(heldDeltasConsumed, undefined).pipe(Effect.asVoid);
+                      }
+                    }
+                    return Effect.void;
+                  }),
+                ),
+                close: Deferred.succeed(ingestionDone, undefined),
+              }),
+            ),
+            startTurn: () => Effect.void,
+          } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime,
+          message: {
+            messageId: triggerMessageId,
+            text: "hello",
+            attachments: [],
+            createdBy: "user",
+            creationSource: "web",
+          },
+          modelSelection: appThread.modelSelection,
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            cwd: process.cwd(),
+            approvalPolicy: "never",
+            sandboxPolicy: {
+              type: "readOnly",
+              access: { type: "fullAccess" },
+              networkAccess: false,
+            },
+          },
+        });
+
+        yield* Deferred.await(subscribed);
+        // Reset SQLite write transaction counter before streaming deltas.
+        yield* Ref.set(txCountRef, 0);
+
+        let accumulated = "";
+        for (let i = 1; i <= 100; i++) {
+          accumulated += `w${i} `;
+          yield* Queue.offerAll(providerEvents, [
+            {
+              type: "message.updated",
+              driver,
+              message: {
+                createdBy: "agent",
+                creationSource: "provider",
+                id: messageId,
+                threadId: ids.threadId,
+                runId: ids.runId,
+                nodeId: ids.rootNodeId,
+                role: "assistant",
+                text: accumulated,
+                attachments: [],
+                streaming: true,
+                createdAt: now,
+                updatedAt: now,
+              },
+            },
+            {
+              type: "turn_item.updated",
+              driver,
+              turnItem: {
+                ...makeLinkedChildTurnItemFixture({ ids, driver, type: "assistant_message" }),
+                id: heldTurnItemId,
+                threadId: ids.threadId,
+                runId: ids.runId,
+                nodeId: ids.rootNodeId,
+                providerThreadId: ids.providerThreadId,
+                providerTurnId: ids.rootProviderTurnId,
+                text: accumulated,
+                streaming: true,
+              },
+            },
+          ]);
+        }
+
+        // Wait until all 200 held snapshots (100 message + 100 turn_item deltas) are consumed,
+        // staying below the 800ms idle flush so all 100 deltas remain held in paragraph mode.
+        yield* Deferred.await(heldDeltasConsumed);
+        yield* TestClock.adjust("200 millis");
+        const txDuringHeldDeltas = yield* Ref.get(txCountRef);
+        assert.equal(txDuringHeldDeltas, 0);
+
+        // Emit a tool call while the assistant item is still held to verify FIFO ordinal reservation,
+        // then complete the assistant item and finish the turn.
+        const finalText = `${accumulated.trim()}\n\nDone!`;
+        yield* Queue.offer(providerEvents, {
+          type: "turn_item.updated",
+          driver,
+          turnItem: {
+            ...makeLinkedChildTurnItemFixture({ ids, driver, type: "command_execution" }),
+            id: toolItemId,
+            threadId: ids.threadId,
+            runId: ids.runId,
+            nodeId: ids.rootNodeId,
+            providerThreadId: ids.providerThreadId,
+            providerTurnId: ids.rootProviderTurnId,
+            ordinal: 2,
+            status: "completed",
+            input: "echo ok",
+            output: "ok",
+            exitCode: 0,
+            completedAt: now,
+          },
+        } as ProviderAdapter.ProviderAdapterV2Event);
+        yield* Deferred.await(toolItemCommitted);
+        const txAfterToolCall = yield* Ref.get(txCountRef);
+        assert.equal(txAfterToolCall, 1);
+
+        yield* Queue.offerAll(providerEvents, [
+          {
+            type: "message.updated",
+            driver,
+            message: {
+              createdBy: "agent",
+              creationSource: "provider",
+              id: messageId,
+              threadId: ids.threadId,
+              runId: ids.runId,
+              nodeId: ids.rootNodeId,
+              role: "assistant",
+              text: finalText,
+              attachments: [],
+              streaming: false,
+              createdAt: now,
+              updatedAt: now,
+            },
+          },
+          {
+            type: "turn_item.updated",
+            driver,
+            turnItem: {
+              ...makeLinkedChildTurnItemFixture({ ids, driver, type: "assistant_message" }),
+              id: heldTurnItemId,
+              threadId: ids.threadId,
+              runId: ids.runId,
+              nodeId: ids.rootNodeId,
+              providerThreadId: ids.providerThreadId,
+              providerTurnId: ids.rootProviderTurnId,
+              text: finalText,
+              streaming: false,
+            },
+          },
+        ]);
+        yield* Deferred.await(finalAssistantCommitted);
+        // Final flush persists both snapshots in 1 shared batch write transaction (or 2 if non-coalesced).
+        assert.isAtMost((yield* Ref.get(txCountRef)) - txAfterToolCall, 2);
+        assert.isAtLeast((yield* Ref.get(txCountRef)) - txAfterToolCall, 1);
+
+        yield* Queue.offer(providerEvents, rootTerminalEvent(ids, "completed"));
+        yield* Deferred.await(ingestionDone);
+
+        const projection = yield* projections.getThreadProjection(ids.threadId);
+        const persistedMessage = projection.messages.find((m) => m.id === messageId);
+        assert.equal(persistedMessage?.text, finalText);
+        assert.isFalse(persistedMessage?.streaming);
+
+        const assistantItem = projection.turnItems.find((item) => item.id === heldTurnItemId);
+        const toolItem = projection.turnItems.find((item) => item.id === toolItemId);
+        assert.isDefined(assistantItem);
+        assert.isDefined(toolItem);
+        assert.equal(
+          assistantItem?.type === "assistant_message" ? assistantItem.text : undefined,
+          finalText,
+        );
+        // Deferred FIFO reservation still ordered the held assistant message before the tool call.
+        assert.isBelow(assistantItem!.ordinal, toolItem!.ordinal);
+      }).pipe(Effect.provide(runtimeLayer));
+    }),
 );

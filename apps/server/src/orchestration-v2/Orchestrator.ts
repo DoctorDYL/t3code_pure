@@ -562,13 +562,49 @@ export interface OrchestratorV2Shape {
     threadId: ThreadId,
   ) => Effect.Effect<number, OrchestratorV2Error>;
   readonly streamStoredEvents: Stream.Stream<OrchestrationV2StoredEvent, OrchestratorV2Error>;
-  /** Events arrive projected for the wire and shared by every subscriber; never mutate them. */
+  /** Events arrive projected for the wire unless `bounded: "resync"` is requested for internal workers. */
   readonly streamStoredEventsFrom: (input?: {
     readonly threadId?: ThreadId;
     readonly afterSequence?: number;
     readonly eventType?: OrchestrationV2DomainEvent["type"];
+    readonly eventTypes?: ReadonlyArray<OrchestrationV2DomainEvent["type"]>;
+    readonly filter?: (event: OrchestrationV2DomainEvent) => boolean;
+    readonly bounded?: boolean | "resync";
+    readonly liveOnly?: boolean;
   }) => Stream.Stream<OrchestrationV2StoredEvent, OrchestratorV2Error>;
   readonly streamDomainEvents: Stream.Stream<OrchestrationV2DomainEvent, OrchestratorV2Error>;
+}
+
+const realStreamStoredEventsFrom = new WeakSet<Function>();
+
+/**
+ * Subscribe a background reactor to a bounded, self-resyncing domain event stream filtered to
+ * `eventTypes` (and optional `filter`). Falls back to `streamDomainEvents` for minimal test mocks.
+ */
+export function streamFilteredDomainEvents(
+  source: Pick<OrchestratorV2Shape, "streamDomainEvents"> & {
+    readonly streamStoredEventsFrom?: OrchestratorV2Shape["streamStoredEventsFrom"];
+  },
+  input: {
+    readonly eventTypes: ReadonlyArray<OrchestrationV2DomainEvent["type"]>;
+    readonly filter?: (event: OrchestrationV2DomainEvent) => boolean;
+  },
+): Stream.Stream<OrchestrationV2DomainEvent, OrchestratorV2Error> {
+  const from = source.streamStoredEventsFrom;
+  if (typeof from === "function" && realStreamStoredEventsFrom.has(from)) {
+    return from({
+      liveOnly: true,
+      bounded: "resync",
+      eventTypes: input.eventTypes,
+      ...(input.filter === undefined ? {} : { filter: input.filter }),
+    }).pipe(Stream.map((stored) => stored.event));
+  }
+  const typeSet = new Set(input.eventTypes);
+  return source.streamDomainEvents.pipe(
+    Stream.filter(
+      (event) => typeSet.has(event.type) && (input.filter === undefined || input.filter(event)),
+    ),
+  );
 }
 
 export class OrchestratorV2 extends Context.Service<OrchestratorV2, OrchestratorV2Shape>()(
@@ -17537,20 +17573,44 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }),
       ),
     ),
-    streamStoredEventsFrom: (input) =>
-      eventSink.stream({ ...input, bounded: true }).pipe(
-        Stream.mapError(
-          (cause) =>
-            new OrchestratorDomainEventStreamError({
-              cause,
-            }),
-        ),
-      ),
+    streamStoredEventsFrom: (() => {
+      const fn: OrchestratorV2Shape["streamStoredEventsFrom"] = (input) =>
+        Stream.unwrap(
+          (input?.liveOnly === true
+            ? eventSink.latestSequence(
+                input.threadId === undefined ? undefined : { threadId: input.threadId },
+              )
+            : Effect.succeed(input?.afterSequence)
+          ).pipe(
+            Effect.map((afterSequence) =>
+              eventSink.stream({
+                ...(input?.threadId === undefined ? {} : { threadId: input.threadId }),
+                ...(afterSequence === undefined ? {} : { afterSequence }),
+                ...(input?.eventType === undefined ? {} : { eventType: input.eventType }),
+                ...(input?.eventTypes === undefined ? {} : { eventTypes: input.eventTypes }),
+                ...(input?.filter === undefined ? {} : { filter: input.filter }),
+                bounded: input?.bounded ?? true,
+              }),
+            ),
+          ),
+        ).pipe(
+          Stream.mapError(
+            (cause) =>
+              new OrchestratorDomainEventStreamError({
+                cause,
+              }),
+          ),
+        );
+      realStreamStoredEventsFrom.add(fn);
+      return fn;
+    })(),
     // Start at the latest sequence; awareness needs no historical replay.
     streamDomainEvents: Stream.unwrap(
       eventSink
         .latestSequence()
-        .pipe(Effect.map((latest) => eventSink.stream({ afterSequence: latest }))),
+        .pipe(
+          Effect.map((latest) => eventSink.stream({ afterSequence: latest, bounded: "resync" })),
+        ),
     ).pipe(
       Stream.map((stored) => stored.event),
       Stream.mapError(

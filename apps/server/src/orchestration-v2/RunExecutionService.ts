@@ -1673,8 +1673,37 @@ export const layer: Layer.Layer<
           return !(yield* threadHasPendingBackgroundWork);
         });
         // Held text writes nothing, so its item would take a position only
-        // when finally written, behind every item that began after it.
+        // when finally written, behind every item that began after it. Defer
+        // allocation until the next actual SQLite write so consecutive held
+        // deltas open zero write transactions while preserving FIFO ordinals.
         const reservedHeldTurnItemIds = new Set<TurnItemId>();
+        const pendingHeldPositions = new Map<
+          TurnItemId,
+          {
+            readonly threadId: ThreadId;
+            readonly turnItemId: TurnItemId;
+            readonly runId: RunId | null;
+          }
+        >();
+        const flushPendingHeldPositions = (excludeTurnItemId?: TurnItemId) =>
+          Effect.gen(function* () {
+            if (pendingHeldPositions.size === 0) return;
+            const entries = Array.from(pendingHeldPositions.entries());
+            for (const [id, reservation] of entries) {
+              if (reservedHeldTurnItemIds.has(id)) {
+                pendingHeldPositions.delete(id);
+                continue;
+              }
+              if (id === excludeTurnItemId && entries.length === 1) {
+                pendingHeldPositions.delete(id);
+                reservedHeldTurnItemIds.add(id);
+                continue;
+              }
+              yield* turnItemPositions.allocate(reservation);
+              pendingHeldPositions.delete(id);
+              reservedHeldTurnItemIds.add(id);
+            }
+          });
         // Ends once the root turn and the children it drives settle. Background commands such
         // as a dev server keep this consumer alive afterwards and must not pin preview focus.
         const endPreviewActivity = yield* previewAgentActivity.begin(input.run.threadId);
@@ -1848,6 +1877,9 @@ export const layer: Layer.Layer<
             if (!routeProviderEvent(event, routeIdentity, yield* Ref.get(eventRouting))[0])
               continue;
             // A failed write fails ingestion like any provider write.
+            yield* flushPendingHeldPositions(
+              event.type === "turn_item.updated" ? event.turnItem.id : undefined,
+            );
             yield* ingestDelivered(event, event);
             yield* trackChildLifecycle(event, true);
           }
@@ -1914,19 +1946,22 @@ export const layer: Layer.Layer<
               );
             }
           } else if (deliveredEvent) {
+            yield* flushPendingHeldPositions(
+              deliveredEvent.type === "turn_item.updated" ? deliveredEvent.turnItem.id : undefined,
+            );
             storedEventCount = yield* ingestDelivered(event, deliveredEvent);
           } else if (
             event.type === "turn_item.updated" &&
             (event.turnItem.type === "assistant_message" || event.turnItem.type === "reasoning") &&
             event.turnItem.streaming &&
-            !reservedHeldTurnItemIds.has(event.turnItem.id)
+            !reservedHeldTurnItemIds.has(event.turnItem.id) &&
+            !pendingHeldPositions.has(event.turnItem.id)
           ) {
-            yield* turnItemPositions.allocate({
+            pendingHeldPositions.set(event.turnItem.id, {
               threadId: event.turnItem.threadId,
               turnItemId: event.turnItem.id,
               runId: event.turnItem.runId,
             });
-            reservedHeldTurnItemIds.add(event.turnItem.id);
           }
           if (event.type === "provider_thread.updated") {
             if (event.providerThread.id === input.providerThread.id && storedEventCount > 0) {
@@ -1965,6 +2000,66 @@ export const layer: Layer.Layer<
           yield* trackChildLifecycle(event, deliveredEvent !== null);
           yield* scheduleIdleFlush;
         });
+        // Evaluates routing and assistant streaming before batch queuing so held or
+        // rejected snapshots skip JSON encoding and never open empty SQLite transactions.
+        const prepareSnapshot = Effect.fnUntraced(function* (
+          rawEvent:
+            | ProviderAdapter.ProviderAdapterV2Event
+            | { readonly type: "idle_flush"; readonly at: number },
+        ) {
+          if (rawEvent.type === "idle_flush") {
+            return flushIdleAssistantText(rawEvent.at);
+          }
+          const { event, accepted } = yield* routeEvent(rawEvent);
+          if (!accepted) return null;
+          const deliveredEvent = assistantStreaming.filter(
+            event,
+            DateTime.toEpochMillis(yield* DateTime.now),
+          );
+          if (deliveredEvent === null) {
+            if (
+              event.type === "turn_item.updated" &&
+              (event.turnItem.type === "assistant_message" ||
+                event.turnItem.type === "reasoning") &&
+              event.turnItem.streaming &&
+              !reservedHeldTurnItemIds.has(event.turnItem.id) &&
+              !pendingHeldPositions.has(event.turnItem.id)
+            ) {
+              pendingHeldPositions.set(event.turnItem.id, {
+                threadId: event.turnItem.threadId,
+                turnItemId: event.turnItem.id,
+                runId: event.turnItem.runId,
+              });
+            }
+            if (
+              event.type === "turn_item.updated" &&
+              event.turnItem.providerTurnId === (yield* Ref.get(eventRouting)).rootProviderTurnId
+            ) {
+              yield* Ref.update(latestTurnItemOrdinal, (current) =>
+                Math.max(current, event.turnItem.ordinal),
+              );
+            }
+            yield* trackChildLifecycle(event, false);
+            yield* scheduleIdleFlush;
+            return null;
+          }
+          yield* scheduleIdleFlush;
+          return Effect.gen(function* () {
+            yield* flushPendingHeldPositions(
+              deliveredEvent.type === "turn_item.updated" ? deliveredEvent.turnItem.id : undefined,
+            );
+            yield* ingestDelivered(event, deliveredEvent);
+            if (
+              event.type === "turn_item.updated" &&
+              event.turnItem.providerTurnId === (yield* Ref.get(eventRouting)).rootProviderTurnId
+            ) {
+              yield* Ref.update(latestTurnItemOrdinal, (current) =>
+                Math.max(current, event.turnItem.ordinal),
+              );
+            }
+            yield* trackChildLifecycle(event, true);
+          });
+        });
         const providerEventFiber = yield* eventSink
           .consumeProviderEvents(
             eventSubscription.events.pipe(
@@ -1982,6 +2077,7 @@ export const layer: Layer.Layer<
             }),
             Ref.get(rootTerminalSeen).pipe(Effect.map((seen) => !seen)),
             { threadId: input.run.threadId, delegated: isDelegatedAppThread(input.appThread) },
+            prepareSnapshot,
           )
           .pipe(
             Effect.ensuring(closeIdleFlush),

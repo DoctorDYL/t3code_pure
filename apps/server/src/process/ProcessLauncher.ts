@@ -50,17 +50,27 @@ class HostedChild
   /** No longer awaited: its spawn failed, timed out or it exited. */
   settled = false;
   readonly launcher: Launcher;
+  readonly detached: boolean;
   /** The fds requested as pipes, each of which must arrive before the child counts as started. */
   readonly pipes: ReadonlyArray<number>;
 
-  constructor(launcher: Launcher, stdio: NodeChildProcess.SpawnOptions["stdio"]) {
+  constructor(launcher: Launcher, options: NodeChildProcess.SpawnOptions) {
     super();
     this.launcher = launcher;
-    this.pipes = stdioModes(stdio).flatMap((mode, fd) => (isPipe(mode) ? [fd] : []));
+    this.detached = options.detached === true;
+    this.pipes = stdioModes(options.stdio).flatMap((mode, fd) => (isPipe(mode) ? [fd] : []));
   }
 
   kill(signal: NodeJS.Signals | number = "SIGTERM"): boolean {
     if (this.pid === undefined || this.exitCode !== null || this.signalCode !== null) return false;
+    if (this.detached && process.platform !== "win32") {
+      try {
+        process.kill(-this.pid, signal);
+        return true;
+      } catch {
+        // Fall through to signaling the process directly if its group is already gone.
+      }
+    }
     try {
       process.kill(this.pid, signal);
       return true;
@@ -313,7 +323,7 @@ export const make = Effect.fn("ProcessLauncher.make")(function* (
       return NodeChildProcess.spawn(command, [...commandArgs], options);
     }
     const id = ++nextId;
-    const child = new HostedChild(launcher, options.stdio);
+    const child = new HostedChild(launcher, options);
     launcher.children.set(id, child);
     syncRef(launcher);
     const request: LauncherSpawnRequest = {

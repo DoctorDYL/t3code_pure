@@ -115,6 +115,7 @@ export class OrchestrationEventStore extends Context.Service<
 
     readonly streamApplicationEvents: (input?: {
       readonly afterSequence?: number;
+      readonly filter?: (event: ApplicationStoredEvent) => boolean;
     }) => Stream.Stream<ApplicationStoredEvent, OrchestrationEventStoreError>;
     readonly streamProjectedApplicationEvents: <A extends { readonly sequence: number }>(input: {
       readonly afterSequence?: number;

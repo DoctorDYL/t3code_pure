@@ -2290,7 +2290,13 @@ const make = Effect.gen(function* () {
     );
     yield* Effect.addFinalizer(() => Effect.sync(unsubscribe));
     const changes = yield* settingsService.subscribeChanges;
-    const events = engine.streamDomainEvents;
+    const events = Orchestrator.streamFilteredDomainEvents(engine, {
+      eventTypes: ["thread.deleted", "provider-session.updated"],
+      filter: (event) =>
+        event.type === "thread.deleted" ||
+        (event.type === "provider-session.updated" &&
+          (event.payload.status === "stopped" || event.payload.status === "error")),
+    });
     let lastSettings = yield* settingsService.getSettings.pipe(Effect.orDie);
     yield* forkParked(
       requestSweep.pipe(
