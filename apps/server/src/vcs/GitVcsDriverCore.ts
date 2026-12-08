@@ -49,6 +49,7 @@ import { removeEmptyDirectory, type RemoveEmptyDirectoryError } from "./removeEm
 import { VcsAutomaticFetchInterval } from "./VcsAutomaticFetchInterval.ts";
 import { gitConfigEnv, serverGitConfigEnv, unsetInheritedRepositoryEnv } from "./VcsProcess.ts";
 import { makeWorktreeCheckoutCache } from "./worktreeCheckoutCache.ts";
+import { provisionWorktree } from "./WorktreeProvisioning.ts";
 import { removeLinkedWorktree } from "./worktreeRemoval.ts";
 import { resolveWorktreesDirectory } from "../worktreesDirectory.ts";
 import {
@@ -6280,6 +6281,40 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         Effect.logWarning(
           "worktree index refresh failed; Git keeps re-reading its files until the index is rewritten",
           { worktreePath, cause },
+        ),
+      ),
+    );
+
+    const provisioningProjectFile = yield* executeGit(
+      "GitVcsDriver.createWorktree.readProjectFileForProvisioning",
+      worktreePath,
+      ["show", `HEAD:${T3_PROJECT_FILE_NAME}`],
+      { allowNonZeroExit: true },
+    ).pipe(
+      Effect.flatMap((result) => {
+        if (result.exitCode === 0) {
+          return Effect.succeed(parseT3ProjectFile(result.stdout));
+        }
+        return fileSystem.readFileString(path.join(input.cwd, T3_PROJECT_FILE_NAME)).pipe(
+          Effect.map(parseT3ProjectFile),
+          Effect.orElseSucceed(() => null),
+        );
+      }),
+      Effect.orElseSucceed(() => null),
+    );
+
+    yield* provisionWorktree({
+      sourceCwd: input.cwd,
+      worktreePath,
+      sharedDirectories: provisioningProjectFile?.worktreeSharedDirectories,
+    }).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning(
+          "worktree provisioning failed; continuing without copied or linked files",
+          {
+            worktreePath,
+            cause,
+          },
         ),
       ),
     );

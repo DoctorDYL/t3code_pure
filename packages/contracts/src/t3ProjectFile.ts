@@ -10,6 +10,7 @@ export const T3_PROJECT_FILE_NAME = "t3.json";
 const T3_PROJECT_FILE_PATH_MAX_LENGTH = 512;
 const T3_PROJECT_FILE_COMMAND_MAX_LENGTH = 4096;
 const T3_PROJECT_FILE_MAX_SCRIPTS = 50;
+const T3_PROJECT_FILE_MAX_SHARED_DIRECTORIES = 64;
 
 // Encoded-side annotations survive into JSON Schema; decoding still trims and rejects empty strings.
 const trimmedNonEmpty = (annotations: { readonly description: string }, maxLength?: number) => {
@@ -138,6 +139,22 @@ export const T3ProjectFile = Schema.Struct({
       },
       T3_PROJECT_FILE_PATH_MAX_LENGTH,
     ),
+  ),
+  worktreeSharedDirectories: Schema.optionalKey(
+    Schema.Array(
+      trimmedNonEmpty(
+        {
+          description:
+            'Repository-relative directory path symlinked from the primary checkout into new worktrees (e.g. ".turbo/cache"). Missing or already-present paths are skipped.',
+        },
+        T3_PROJECT_FILE_PATH_MAX_LENGTH,
+      ),
+    )
+      .annotate({
+        description:
+          "Directories in the primary checkout symlinked into newly created worktrees instead of copied. Paths must stay within the repository root.",
+      })
+      .check(Schema.isMaxLength(T3_PROJECT_FILE_MAX_SHARED_DIRECTORIES)),
   ),
   scripts: Schema.optionalKey(
     Schema.Array(T3ProjectFileScript)
