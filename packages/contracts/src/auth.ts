@@ -152,6 +152,25 @@ export function sessionHasLegacyPermissions(session: SessionGrantInput): boolean
   );
 }
 
+// Remote T3 Connect sessions operate the host without host-local access or relay-config authority.
+export const AuthConnectClientScopes = [
+  AuthOrchestrationReadScope,
+  AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
+  AuthProvidersManageScope,
+  AuthEnvironmentMaintainScope,
+  AuthPreviewOperateScope,
+  AuthDiagnosticsReadScope,
+  AuthTerminalReadScope,
+  AuthTerminalOperateScope,
+  AuthSourceControlWriteScope,
+  AuthFilesystemReadScope,
+  AuthFilesystemWriteScope,
+  AuthRelayReadScope,
+  AuthAccessReadScope,
+  AuthRelayWriteScope,
+] as const;
+
 // Shell and full-access agent scopes already confer access and relay authority.
 export const AuthStandardClientScopes = [
   AuthOrchestrationReadScope,

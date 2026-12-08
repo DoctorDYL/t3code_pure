@@ -2,7 +2,12 @@ import * as NodePlatformCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   authScopeResponse,
+  AuthAccessReadScope,
+  AuthAccessWriteScope,
   AuthAdministrativeClientScopes,
+  AuthConnectClientScopes,
+  AuthRelayConfigureScope,
+  AuthStandardClientScopes,
   connectDeviceVerificationCode,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
@@ -421,6 +426,52 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
           expect(
             (yield* serverAuth.listPairingLinks()).some((link) => link.connectDeviceRequest),
           ).toBe(false);
+        }).pipe(Effect.provide(layerEnvironmentAuth())),
+    );
+
+    it.effect(
+      "mints remote T3 Connect tokens without host-admin scopes even if access:write is requested",
+      () =>
+        Effect.gen(function* () {
+          const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+          const deviceKey = "Rm9uW2pLk4nQv7xZc1bDf5hHj8mNs0qTw3yVz6aBeCu";
+          const issued = yield* serverAuth.issueConnectCredential({
+            proofKeyThumbprint: deviceKey,
+            requireApproval: true,
+          });
+          const [request] = (yield* serverAuth.listPairingLinks()).filter(
+            (link) => link.connectDeviceRequest !== undefined,
+          );
+          expect(request?.permissions).toEqual(AuthConnectClientScopes);
+          expect(request?.permissions).not.toContain(AuthAccessWriteScope);
+          expect(request?.permissions).not.toContain(AuthRelayConfigureScope);
+          expect(request?.permissions).toContain(AuthAccessReadScope);
+
+          expect(yield* serverAuth.approveConnectDevice(request!.id)).toBe(true);
+
+          // Requesting only access:write fails without spending the approved grant.
+          expect(
+            (yield* serverAuth
+              .exchangeBootstrapCredentialForAccessToken(
+                issued.credential,
+                [AuthAccessWriteScope],
+                requestMetadata,
+                { proofKeyThumbprint: deviceKey },
+              )
+              .pipe(Effect.flip))._tag,
+          ).toBe("ServerAuthScopeNotGrantedError");
+
+          // Requesting full standard scopes still intersects down to AuthConnectClientScopes.
+          const token = yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
+            issued.credential,
+            AuthStandardClientScopes,
+            requestMetadata,
+            { proofKeyThumbprint: deviceKey },
+          );
+          const granted = token.scope.split(" ");
+          expect(granted).toEqual(AuthConnectClientScopes);
+          expect(granted).not.toContain(AuthAccessWriteScope);
+          expect(granted).not.toContain(AuthRelayConfigureScope);
         }).pipe(Effect.provide(layerEnvironmentAuth())),
     );
 

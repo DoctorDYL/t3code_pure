@@ -571,3 +571,16 @@ describe("defaultRuntimeMode", () => {
     },
   );
 });
+
+describe("requireConnectDeviceApproval", () => {
+  it("defaults new installs to requiring host-local approval", () => {
+    expect(DEFAULT_SERVER_SETTINGS.requireConnectDeviceApproval).toBe(true);
+    expect(decodeServerSettings({}).requireConnectDeviceApproval).toBe(true);
+  });
+
+  it("preserves explicit persisted requireConnectDeviceApproval false", () => {
+    expect(
+      decodeServerSettings({ requireConnectDeviceApproval: false }).requireConnectDeviceApproval,
+    ).toBe(false);
+  });
+});

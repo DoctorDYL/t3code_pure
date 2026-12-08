@@ -1,4 +1,5 @@
 import {
+  AuthConnectClientScopes,
   AuthEnvironmentMaintainScope,
   AuthDiagnosticsReadScope,
   AuthFilesystemReadScope,
@@ -598,6 +599,42 @@ describe("settings mutation authorization", () => {
           }).pipe(Effect.flip),
         ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
         expect(handled).toBe(false);
+      }),
+  );
+
+  it.effect(
+    "blocks remote T3 Connect sessions from disabling requireConnectDeviceApproval via serverUpdateSettings",
+    () =>
+      Effect.gen(function* () {
+        let handledPatches = 0;
+        const client = yield* RpcTest.makeClient(group).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              group.toLayerHandler(WS_METHODS.serverUpdateSettings, () =>
+                Effect.sync(() => {
+                  handledPatches += 1;
+                  return DEFAULT_SERVER_SETTINGS;
+                }),
+              ),
+              RpcAuthorization.layer(AuthConnectClientScopes),
+            ),
+          ),
+        );
+        expect(
+          yield* client[WS_METHODS.serverUpdateSettings]({
+            patch: { requireConnectDeviceApproval: false },
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+        expect(
+          yield* client[WS_METHODS.serverUpdateSettings]({
+            patch: { defaultAutoPull: true, requireConnectDeviceApproval: false },
+          }).pipe(Effect.flip),
+        ).toMatchObject({ requiredPermission: AuthAccessWriteScope });
+        expect(handledPatches).toBe(0);
+        yield* client[WS_METHODS.serverUpdateSettings]({
+          patch: { defaultAutoPull: true },
+        });
+        expect(handledPatches).toBe(1);
       }),
   );
 

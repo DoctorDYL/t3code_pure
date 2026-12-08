@@ -49,6 +49,7 @@ const withService = <A, E>(
     readonly relayFails?: boolean;
     readonly failActivityRead?: boolean;
     readonly failHoldRead?: boolean;
+    readonly requireConnectDeviceApproval?: boolean;
     readonly holdFirstRelayCall?: {
       readonly started: () => void;
       readonly released: Promise<void>;
@@ -92,7 +93,11 @@ const withService = <A, E>(
       { preconnect: () => {} },
     );
     const layerDependencies = Layer.mergeAll(
-      ServerSettings.ServerSettingsService.layerTest(),
+      ServerSettings.ServerSettingsService.layerTest(
+        options.requireConnectDeviceApproval === undefined
+          ? undefined
+          : { requireConnectDeviceApproval: options.requireConnectDeviceApproval },
+      ),
       Layer.mock(ServerSecretStore.ServerSecretStore)({
         get: (name) =>
           (options.failActivityRead && name === PUBLISH_AGENT_ACTIVITY_SECRET) ||
@@ -320,7 +325,7 @@ it.effect("mints a T3 Connect credential under the host's device approval settin
       }).pipe(Effect.provide(NodePlatformCrypto.layerSignature));
       yield* mintCredential({ proof });
       assert.deepEqual(connectCredentialRequests, [
-        { proofKeyThumbprint: "client-jkt", requireApproval: false },
+        { proofKeyThumbprint: "client-jkt", requireApproval: true },
       ]);
       const markers = [...stored.keys()].filter((name) => !before.has(name)).toSorted();
       assert.lengthOf(markers, 2);
@@ -328,6 +333,38 @@ it.effect("mints a T3 Connect credential under the host's device approval settin
       assert.match(markers[1]!, /^cloud-mint-nonce-[0-9a-f]{64}$/);
     }),
   ),
+);
+
+it.effect(
+  "honors explicit requireConnectDeviceApproval=false when minting a T3 Connect credential",
+  () =>
+    withService(
+      { requireConnectDeviceApproval: false },
+      ({ mintCredential, connectCredentialRequests }) =>
+        Effect.gen(function* () {
+          const proof = yield* signRelayJwt({
+            privateKey: cloudMintKeys.privateKey,
+            typ: RELAY_MINT_REQUEST_TYP,
+            payload: {
+              iss: "https://relay.test",
+              aud: "t3-env:environment-1",
+              sub: "cloud-user-1",
+              jti: "mint-jti-opt-out",
+              iat: 0,
+              exp: 60,
+              environmentId: "environment-1",
+              clientProofKeyThumbprint: "client-jkt",
+              cnf: { jkt: "client-jkt" },
+              nonce: "mint-nonce-opt-out",
+              scope: ["environment:connect"],
+            },
+          }).pipe(Effect.provide(NodePlatformCrypto.layerSignature));
+          yield* mintCredential({ proof });
+          assert.deepEqual(connectCredentialRequests, [
+            { proofKeyThumbprint: "client-jkt", requireApproval: false },
+          ]);
+        }),
+    ),
 );
 
 it.effect("unlinks on startup and refuses to link when the policy turns Connect off", () =>

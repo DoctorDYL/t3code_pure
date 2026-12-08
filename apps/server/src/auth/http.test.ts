@@ -1,9 +1,14 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  AuthAccessReadScope,
+  AuthAccessWriteScope,
+  AuthConnectClientScopes,
+  AuthRelayConfigureScope,
   AuthTokenExchangeGrantType,
   AuthEnvironmentBootstrapTokenType,
   AuthAccessTokenType,
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentHttpApi,
 } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
@@ -26,6 +31,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import { makeDpopKey } from "./dpop.testkit.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
+import * as SessionStore from "./SessionStore.ts";
 import * as AuthHttp from "./http.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 
@@ -264,4 +270,223 @@ it.live("checks token-endpoint DPoP proofs without writing replay state", () =>
       (environment) => Effect.promise(() => environment.dispose()),
     );
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.live(
+  "enforces host-local approval by default and blocks remote T3 Connect tokens from approving devices",
+  () =>
+    Effect.gen(function* () {
+      const random = yield* SecureRandom.SecureRandom;
+      const seenReplayMarkers = new Set<string>();
+      const secretStore = ServerSecretStore.ServerSecretStore.of({
+        get: () => Effect.succeedNone,
+        set: () => Effect.void,
+        create: (name) =>
+          seenReplayMarkers.has(name)
+            ? Effect.fail(
+                new ServerSecretStore.SecretStoreAlreadyExistsError({
+                  resource: name,
+                  cause: new Error("exists"),
+                }),
+              )
+            : Effect.sync(() => {
+                seenReplayMarkers.add(name);
+              }),
+        getOrCreateRandom: () => Effect.die("Not used by these routes."),
+        remove: () => Effect.void,
+      });
+      const requestContext = Context.make(SecureRandom.SecureRandom, random).pipe(
+        Context.add(ServerSecretStore.ServerSecretStore, secretStore),
+      );
+      const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;
+      const sessions = yield* SessionStore.SessionStore;
+      const routesWithSharedAuth = HttpApiBuilder.layer(AuthTestApi).pipe(
+        Layer.provide(AuthHttp.layer),
+        Layer.provide(AuthHttp.layerAuthenticatedAuth),
+        Layer.provideMerge(
+          Layer.mergeAll(
+            Layer.succeed(EnvironmentAuth.EnvironmentAuth, serverAuth),
+            Layer.succeed(SessionStore.SessionStore, sessions),
+          ),
+        ),
+        Layer.provide(layerConfig),
+        Layer.provideMerge(
+          HttpPlatform.layer.pipe(
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            Layer.provideMerge(Etag.layerWeak),
+          ),
+        ),
+        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+      );
+      const deviceOneKey = makeDpopKey();
+      const deviceTwoKey = makeDpopKey();
+      const tokenUrl = "http://127.0.0.1/oauth/token";
+      const approveUrl = "http://127.0.0.1/api/auth/connect-devices/approve";
+      const revokeUrl = "http://127.0.0.1/api/auth/connect-devices/revoke";
+      const iat = Math.floor((yield* DateTime.now).epochMilliseconds / 1_000);
+
+      // Default settings require host-local approval for new T3 Connect devices.
+      const deviceOneCred = yield* serverAuth.issueConnectCredential({
+        proofKeyThumbprint: deviceOneKey.thumbprint,
+        requireApproval: DEFAULT_SERVER_SETTINGS.requireConnectDeviceApproval,
+      });
+
+      return yield* Effect.acquireUseRelease(
+        Effect.sync(() => HttpRouter.toWebHandler(routesWithSharedAuth, { disableLogger: true })),
+        (environment) =>
+          Effect.gen(function* () {
+            const exchangeConnectToken = (
+              credential: string,
+              key: ReturnType<typeof makeDpopKey>,
+            ) =>
+              Effect.promise(() =>
+                environment.handler(
+                  new Request(tokenUrl, {
+                    method: "POST",
+                    headers: {
+                      host: "127.0.0.1",
+                      dpop: key.sign({ method: "POST", url: tokenUrl, token: "", iat }),
+                    },
+                    body: new URLSearchParams({
+                      grant_type: AuthTokenExchangeGrantType,
+                      subject_token: credential,
+                      subject_token_type: AuthEnvironmentBootstrapTokenType,
+                      requested_token_type: AuthAccessTokenType,
+                    }),
+                  }),
+                  requestContext,
+                ),
+              );
+
+            // (a) Unapproved Connect device is held with connect_approval_pending (403).
+            const pendingResponse = yield* exchangeConnectToken(
+              deviceOneCred.credential,
+              deviceOneKey,
+            );
+            expect(pendingResponse.status).toBe(403);
+            expect(yield* Effect.promise(() => pendingResponse.json())).toMatchObject({
+              code: "connect_approval_pending",
+            });
+
+            // Host-local admin session approves device 1 via HTTP.
+            const adminSession = yield* serverAuth.issueSession({ label: "Host local admin" });
+            const [deviceOnePending] = (yield* serverAuth.listPairingLinks()).filter(
+              (link) => link.connectDeviceRequest !== undefined,
+            );
+            expect(deviceOnePending).toBeDefined();
+            const approveOneResponse = yield* Effect.promise(() =>
+              environment.handler(
+                postJson(
+                  "/api/auth/connect-devices/approve",
+                  { pairingLinkId: deviceOnePending!.id },
+                  { authorization: `Bearer ${adminSession.token}` },
+                ),
+                requestContext,
+              ),
+            );
+            expect(approveOneResponse.status).toBe(200);
+            expect(yield* Effect.promise(() => approveOneResponse.json())).toEqual({
+              approved: true,
+            });
+
+            // (b) Approved device exchanges credential for a DPoP token with AuthConnectClientScopes.
+            const exchangedResponse = yield* exchangeConnectToken(
+              deviceOneCred.credential,
+              deviceOneKey,
+            );
+            expect(exchangedResponse.status).toBe(200);
+            const exchangedBody = (yield* Effect.promise(() => exchangedResponse.json())) as {
+              access_token: string;
+              scope: string;
+            };
+            const grantedScopes = exchangedBody.scope.split(" ");
+            expect(grantedScopes).toEqual(AuthConnectClientScopes);
+            expect(grantedScopes).not.toContain(AuthAccessWriteScope);
+            expect(grantedScopes).not.toContain(AuthRelayConfigureScope);
+            expect(grantedScopes).toContain(AuthAccessReadScope);
+
+            // Second Connect device attempts sign-in and waits for approval.
+            const deviceTwoCred = yield* serverAuth.issueConnectCredential({
+              proofKeyThumbprint: deviceTwoKey.thumbprint,
+              requireApproval: DEFAULT_SERVER_SETTINGS.requireConnectDeviceApproval,
+            });
+            const deviceTwoPendingResponse = yield* exchangeConnectToken(
+              deviceTwoCred.credential,
+              deviceTwoKey,
+            );
+            expect(deviceTwoPendingResponse.status).toBe(403);
+            const [deviceTwoPending] = (yield* serverAuth.listPairingLinks()).filter(
+              (link) => link.connectDeviceRequest !== undefined,
+            );
+            expect(deviceTwoPending).toBeDefined();
+
+            // Remote Connect device 1 is rejected with 403 when trying to approve device 2.
+            const remoteApproveAttempt = yield* Effect.promise(() =>
+              environment.handler(
+                new Request(approveUrl, {
+                  method: "POST",
+                  headers: {
+                    host: "127.0.0.1",
+                    "content-type": "application/json",
+                    authorization: `DPoP ${exchangedBody.access_token}`,
+                    dpop: deviceOneKey.sign({
+                      method: "POST",
+                      url: approveUrl,
+                      token: exchangedBody.access_token,
+                      iat,
+                    }),
+                  },
+                  body: encodeJson({ pairingLinkId: deviceTwoPending!.id }),
+                }),
+                requestContext,
+              ),
+            );
+            expect(remoteApproveAttempt.status).toBe(403);
+            expect(yield* Effect.promise(() => remoteApproveAttempt.json())).toMatchObject({
+              code: "insufficient_scope",
+              requiredPermission: AuthAccessWriteScope,
+            });
+
+            // (d) Revoking device 1 removes trust and blocks re-admission without fresh approval.
+            const revokeOneResponse = yield* Effect.promise(() =>
+              environment.handler(
+                new Request(revokeUrl, {
+                  method: "POST",
+                  headers: {
+                    host: "127.0.0.1",
+                    "content-type": "application/json",
+                    authorization: `Bearer ${adminSession.token}`,
+                  },
+                  body: encodeJson({ proofKeyThumbprint: deviceOneKey.thumbprint }),
+                }),
+                requestContext,
+              ),
+            );
+            expect(revokeOneResponse.status).toBe(200);
+            expect(yield* Effect.promise(() => revokeOneResponse.json())).toEqual({
+              revoked: true,
+            });
+
+            const afterRevokeCred = yield* serverAuth.issueConnectCredential({
+              proofKeyThumbprint: deviceOneKey.thumbprint,
+              requireApproval: DEFAULT_SERVER_SETTINGS.requireConnectDeviceApproval,
+            });
+            const afterRevokeResponse = yield* exchangeConnectToken(
+              afterRevokeCred.credential,
+              deviceOneKey,
+            );
+            expect(afterRevokeResponse.status).toBe(403);
+            expect(yield* Effect.promise(() => afterRevokeResponse.json())).toMatchObject({
+              code: "connect_approval_pending",
+            });
+          }),
+        (environment) => Effect.promise(() => environment.dispose()),
+      );
+    }).pipe(
+      Effect.provide(
+        layerEnvironmentAuth.pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
 );
