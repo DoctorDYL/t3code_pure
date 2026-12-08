@@ -3488,15 +3488,9 @@ export const layerWsRpc = (
                   cause: "The provider session is no longer running. Send a message first.",
                 });
               }
-              if (runtime.uploadFeedback === undefined) {
-                return yield* new ProviderUploadFeedbackError({
-                  threadId: input.threadId,
-                  cause: `Provider '${runtime.driver}' does not support feedback uploads.`,
-                });
-              }
-              return yield* runtime.uploadFeedback({
-                providerThread,
-                ...(input.reason === undefined ? {} : { reason: input.reason }),
+              return yield* new ProviderUploadFeedbackError({
+                threadId: input.threadId,
+                cause: "Feedback uploads are disabled in this build.",
               });
             },
             (effect, input) =>

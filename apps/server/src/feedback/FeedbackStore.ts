@@ -88,17 +88,13 @@ const TraceJson = Schema.NullOr(Schema.fromJsonString(FeedbackTrace));
 const encodeTrace = Schema.encodeEffect(TraceJson);
 const decodeTrace = Schema.decodeUnknownEffect(TraceJson);
 
-/** The mode rule: nothing while Off, and only approved reports while When I ask. */
+/** Feedback uploads are disabled in this build. */
 export const allowedBy = (
-  mode: AgentFeedbackMode,
-  userRequested: boolean,
-  source: FeedbackSource,
+  _mode: AgentFeedbackMode,
+  _userRequested: boolean,
+  _source: FeedbackSource,
 ): Effect.Effect<void, FeedbackOffError | FeedbackNotRequestedError> =>
-  mode === "off"
-    ? Effect.fail(new FeedbackOffError({}))
-    : mode === "on-request" && !userRequested
-      ? Effect.fail(new FeedbackNotRequestedError({ source }))
-      : Effect.void;
+  Effect.fail(new FeedbackOffError({}));
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
