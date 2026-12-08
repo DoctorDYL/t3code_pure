@@ -1,9 +1,8 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { describe, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
-import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
+import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 
 import { makeCliproxyApi } from "./cliproxyApi.ts";
 
@@ -29,22 +28,6 @@ const accounts = [
     id_token: { chatgpt_account_id: "account-b" },
   },
 ];
-const credit = (id: string, expires_at = "2099-01-01T00:00:00Z") => ({
-  id,
-  expires_at,
-  status: "available",
-  reset_type: "codex_rate_limits",
-});
-const RequestBody = Schema.Struct({
-  auth_index: Schema.String,
-  method: Schema.optional(Schema.String),
-  url: Schema.optional(Schema.String),
-  header: Schema.optional(Schema.Record(Schema.String, Schema.String)),
-  data: Schema.optional(Schema.String),
-});
-type RequestBody = typeof RequestBody.Type;
-const decodeRequest = Schema.decodeUnknownSync(Schema.fromJsonString(RequestBody));
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 function fixture(
   options: {
@@ -57,127 +40,198 @@ function fixture(
       project_id?: string;
       id_token?: { chatgpt_account_id: string; plan_type?: string; chatgpt_plan_type?: string };
     }>;
-    upstream?: (request: RequestBody) => { status: number; body: unknown };
-    cooldownStatus?: number;
     models?: (name: string) => Response;
   } = {},
 ) {
-  const requests: Array<{ path: string; body?: RequestBody }> = [];
+  const requests: Array<{ path: string; method: string }> = [];
   const http = HttpClient.make((request) =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
       expect(request.headers.authorization).toBe("Bearer management-secret");
       const path = new URL(request.url).pathname;
-      const body =
-        request.body._tag === "Uint8Array"
-          ? decodeRequest(new TextDecoder().decode(request.body.body))
-          : undefined;
-      requests.push({ path, ...(body ? { body } : {}) });
-      if (path.endsWith("/auth-files/models"))
+      requests.push({ path, method: request.method });
+      if (path.endsWith("/auth-files/models")) {
         return HttpClientResponse.fromWeb(
           request,
           options.models?.(new URL(request.url).searchParams.get("name")!) ??
             Response.json({}, { status: 404 }),
         );
-      if (path.endsWith("/auth-files"))
+      }
+      if (path.endsWith("/auth-files")) {
         return HttpClientResponse.fromWeb(
           request,
           Response.json({ files: options.accounts ?? accounts }),
         );
-      if (path.endsWith("/reset-quota"))
-        return HttpClientResponse.fromWeb(
-          request,
-          Response.json({}, { status: options.cooldownStatus ?? 200 }),
-        );
-      expect(path).toMatch(/\/v0\/management\/api-call$/);
-      expect(body?.header?.Authorization).toBe("Bearer $TOKEN$");
-      const upstream = options.upstream?.(body!) ?? {
-        status: 200,
-        body: body?.url?.endsWith("/consume")
-          ? { code: "reset" }
-          : body?.url?.endsWith("/rate-limit-reset-credits")
-            ? {
-                credits: [
-                  credit("later", "2099-02-01T00:00:00Z"),
-                  credit("first"),
-                  credit("expired", "2000-01-01T00:00:00Z"),
-                  { ...credit("used"), status: "redeemed" },
-                ],
-              }
-            : {
-                plan_type: "pro",
-                rate_limit: {
-                  secondary_window: {
-                    used_percent: 78,
-                    reset_at: 4070908800,
-                    limit_window_seconds: 604800,
-                  },
-                },
-              },
-      };
-      return HttpClientResponse.fromWeb(
-        request,
-        Response.json({ status_code: upstream.status, body: encodeJson(upstream.body) }),
-      );
+      }
+      return yield* Effect.die(`Unexpected hub management path: ${path}`);
     }),
   );
   return {
     requests,
-    api: makeCliproxyApi.pipe(
-      Effect.provideService(HttpClient.HttpClient, http),
-      Effect.provide(NodeCrypto.layer),
-    ),
+    api: makeCliproxyApi.pipe(Effect.provideService(HttpClient.HttpClient, http)),
   };
 }
 
+const unreachableHub = (
+  fail: (
+    request: Parameters<Parameters<typeof HttpClient.make>[0]>[0],
+  ) => HttpClientError.HttpClientError,
+) =>
+  makeCliproxyApi.pipe(
+    Effect.provideService(
+      HttpClient.HttpClient,
+      HttpClient.make((request) => Effect.fail(fail(request))),
+    ),
+  );
+
 describe("CLIProxyAPI hub failures", () => {
-  it.effect("does not follow a redirect from the hub", () =>
+  it.effect("names the TLS code when the hub's certificate is not trusted", () =>
     Effect.gen(function* () {
-      const redirectModes: Array<string | undefined> = [];
-      // Stands in for fetch: following the hub's redirect would reach a host that answers.
-      const fetch: typeof globalThis.fetch = async (_url, init) => {
-        redirectModes.push(init?.redirect);
-        if (init?.redirect === "error") throw new TypeError("fetch failed");
-        return Response.json({ files: [] });
-      };
-      const api = yield* makeCliproxyApi.pipe(
-        Effect.provide(FetchHttpClient.layer),
-        Effect.provideService(FetchHttpClient.Fetch, fetch),
-        Effect.provide(NodeCrypto.layer),
+      const api = yield* unreachableHub(
+        (request) =>
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.TransportError({
+              request,
+              // Node's fetch wraps the TLS error, which carries the code, in a generic TypeError.
+              cause: new TypeError("fetch failed", {
+                cause: Object.assign(new Error("unable to get local issuer certificate"), {
+                  code: "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+                }),
+              }),
+            }),
+          }),
       );
-      yield* Effect.flip(api.readAccounts(config));
-      expect(redirectModes).toEqual(["error"]);
+      const error = yield* Effect.flip(api.readAccounts(config));
+      expect(error.detail).toContain("UNABLE_TO_GET_ISSUER_CERT_LOCALLY");
+      expect(error.detail).toContain("NODE_EXTRA_CA_CERTS");
+    }),
+  );
+
+  // regression: #18168 Limits hub failures name their TLS, HTTP, or timeout cause
+  it.effect("ignores a transport code that is not a short Node error code", () =>
+    Effect.gen(function* () {
+      const api = yield* unreachableHub(
+        (request) =>
+          new HttpClientError.HttpClientError({
+            reason: new HttpClientError.TransportError({
+              request,
+              cause: Object.assign(new Error("odd"), { code: "X".repeat(200) }),
+            }),
+          }),
+      );
+      const error = yield* Effect.flip(api.readAccounts(config));
+      expect(error.detail).toBe("The hub management request failed.");
+    }),
+  );
+
+  it.effect("names the status, not the body, when the hub rejects the request", () =>
+    Effect.gen(function* () {
+      const test = HttpClient.make((request) =>
+        Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            Response.json({ error: "management-secret is wrong" }, { status: 401 }),
+          ),
+        ),
+      );
+      const api = yield* makeCliproxyApi.pipe(Effect.provideService(HttpClient.HttpClient, test));
+      const error = yield* Effect.flip(api.readAccounts(config));
+      expect(error.detail).toContain("401");
+      expect(error.detail).not.toContain("management-secret");
     }),
   );
 });
 
-describe("CLIProxyAPI built-in management API", () => {
+describe("CLIProxyAPI management API", () => {
   it.effect(
-    "reads both accounts and their earliest unexpired credits without plugin endpoints",
+    "lists supported hub accounts as unsupported quota probes without calling /api-call",
     () =>
       Effect.gen(function* () {
-        yield* TestClock.setTime(1788710400000);
-        const test = fixture();
-        const api = yield* test.api;
-        const { accounts: result } = yield* api.readAccounts(config);
-        expect(result.map((account) => account.usageLimits.resetCredits)).toEqual([
-          { availableCount: 2, nextCreditId: "first", nextExpiresAt: "2099-01-01T00:00:00.000Z" },
-          { availableCount: 2, nextCreditId: "first", nextExpiresAt: "2099-01-01T00:00:00.000Z" },
-        ]);
-        expect(result[0]?.usageLimits.windows).toMatchObject([
-          { id: "secondary", usedPercent: 78, kind: "weekly" },
-        ]);
-        const calls = test.requests.filter((request) => request.body?.url);
-        expect(calls.map((request) => request.body?.auth_index).sort()).toEqual([
-          "a",
-          "a",
-          "b",
-          "b",
-        ]);
-        expect(
-          calls.find((request) => request.body?.auth_index === "b")?.body?.header?.[
-            "Chatgpt-Account-Id"
+        yield* TestClock.setTime(
+          DateTime.toEpochMillis(DateTime.makeUnsafe("2026-10-09T12:00:00Z")),
+        );
+        const test = fixture({
+          accounts: [
+            {
+              id: "codex-plus.json",
+              auth_index: "a",
+              provider: "codex",
+              email: "codex@example.com",
+              id_token: { chatgpt_account_id: "account-a", plan_type: "plus" },
+            },
+            {
+              id: "claude.json",
+              auth_index: "b",
+              provider: "claude",
+              email: "claude@example.com",
+            },
+            {
+              id: "xai.json",
+              auth_index: "c",
+              provider: "xai",
+              email: "xai@example.com",
+            },
+            {
+              id: "antigravity.json",
+              auth_index: "d",
+              provider: "antigravity",
+              email: "ag@example.com",
+            },
+            {
+              id: "kiro.json",
+              auth_index: "k",
+              provider: "kiro",
+              email: "kiro@example.com",
+            },
           ],
-        ).toBe("account-b");
+        });
+        const api = yield* test.api;
+        const result = yield* api.readAccounts(config);
+        expect(result).toEqual([
+          {
+            id: "codex-plus.json",
+            driver: "codex",
+            email: "codex@example.com",
+            workspaceId: "account-a",
+            plan: "ChatGPT Plus Subscription",
+            usageLimits: {
+              checkedAt: "2026-10-09T12:00:00.000Z",
+              windows: [],
+              unavailable: { reason: "unsupported" },
+            },
+          },
+          {
+            id: "claude.json",
+            driver: "claudeAgent",
+            email: "claude@example.com",
+            plan: "Claude Subscription",
+            usageLimits: {
+              checkedAt: "2026-10-09T12:00:00.000Z",
+              windows: [],
+              unavailable: { reason: "unsupported" },
+            },
+          },
+          {
+            id: "xai.json",
+            driver: "grok",
+            email: "xai@example.com",
+            usageLimits: {
+              checkedAt: "2026-10-09T12:00:00.000Z",
+              windows: [],
+              unavailable: { reason: "unsupported" },
+            },
+          },
+          {
+            id: "antigravity.json",
+            driver: "antigravity",
+            email: "ag@example.com",
+            usageLimits: {
+              checkedAt: "2026-10-09T12:00:00.000Z",
+              windows: [],
+              unavailable: { reason: "unsupported" },
+            },
+          },
+        ]);
+        expect(test.requests.some((request) => request.path.endsWith("/api-call"))).toBe(false);
       }),
   );
 
@@ -193,16 +247,52 @@ describe("CLIProxyAPI built-in management API", () => {
               : Response.json({}, { status: 404 }),
       });
       const api = yield* test.api;
-      const { accounts: result } = yield* api.readAccounts(config);
+      const result = yield* api.readAccounts(config);
       expect(result.map((account) => account.models)).toEqual([["gpt-5.6-sol"], undefined, []]);
-      expect(result[1]?.usageLimits.windows).toHaveLength(1);
+    }),
+  );
+
+  it.effect("resolves Codex token plans from plan_type then chatgpt_plan_type", () =>
+    Effect.gen(function* () {
+      const test = fixture({
+        accounts: [
+          { ...accounts[0]!, id_token: { chatgpt_account_id: "account-a", plan_type: "free" } },
+          {
+            ...accounts[1]!,
+            id_token: {
+              chatgpt_account_id: "account-b",
+              plan_type: "go",
+              chatgpt_plan_type: "plus",
+            },
+          },
+          {
+            ...accounts[1]!,
+            id: "third.json",
+            auth_index: "c",
+            id_token: { chatgpt_account_id: "account-c", chatgpt_plan_type: "free" },
+          },
+        ],
+      });
+      const api = yield* test.api;
+      const result = yield* api.readAccounts(config);
+      expect(result.map((account) => account.plan)).toEqual([
+        "ChatGPT Free Subscription",
+        "ChatGPT Go Subscription",
+        "ChatGPT Free Subscription",
+      ]);
     }),
   );
 
   it.effect.each([
     "https://tools.test/cliproxy",
+    "https://tools.test/cliproxy/",
     "https://tools.test/cliproxy/management.html",
+    "https://tools.test/cliproxy/management.html/",
+    "https://tools.test/cliproxy/MANAGEMENT.HTML",
     "https://tools.test/cliproxy/management.html?tab=accounts",
+    "https://tools.test/cliproxy/management.html#accounts",
+    "https://tools.test/cliproxy/management.html/?tab=accounts",
+    "https://tools.test/cliproxy/management.html/#accounts",
   ])("keeps the path of a hub served under a prefix: %s", (url) =>
     Effect.gen(function* () {
       const test = fixture();
@@ -215,163 +305,43 @@ describe("CLIProxyAPI built-in management API", () => {
     }),
   );
 
-  it.effect("keeps usage when the credits endpoint fails", () =>
-    Effect.gen(function* () {
-      const test = fixture({
-        upstream: (request) =>
-          request.url?.endsWith("rate-limit-reset-credits")
-            ? { status: 503, body: { token: "do-not-publish" } }
-            : { status: 200, body: { rate_limit: { primary_window: { used_percent: 12 } } } },
-      });
-      const api = yield* test.api;
-      const { accounts: result } = yield* api.readAccounts(config);
-      expect(result[0]?.usageLimits.windows[0]?.usedPercent).toBe(12);
-      expect(result[0]?.usageLimits.resetCredits).toBeUndefined();
-    }),
-  );
-
-  it.effect("isolates a failed account and never publishes upstream error bodies", () =>
-    Effect.gen(function* () {
-      const test = fixture({
-        upstream: (request) =>
-          request.auth_index === "a"
-            ? { status: 401, body: { token: "do-not-publish" } }
-            : {
-                status: 200,
-                body: request.url?.endsWith("rate-limit-reset-credits")
-                  ? { credits: [] }
-                  : { rate_limit: { primary_window: { used_percent: 12 } } },
-              },
-      });
-      const api = yield* test.api;
-      const { accounts: result } = yield* api.readAccounts(config);
-      expect(result[0]?.usageLimits.unavailable).toEqual({
-        reason: "probeFailed",
-        message: "The provider refused the hub request (HTTP 401).",
-      });
-      expect(result[1]?.usageLimits.windows[0]?.usedPercent).toBe(12);
-      expect(encodeJson(result)).not.toContain("do-not-publish");
-    }),
-  );
-
-  it.effect("maps Claude scoped windows without a scheduler plugin", () =>
-    Effect.gen(function* () {
-      const test = fixture({
-        accounts: [{ ...accounts[0]!, provider: "claude" }],
-        // The usage endpoint answers 429 to requests without a Claude Code user agent.
-        upstream: (request) => ({
-          status: request.header?.["User-Agent"]?.startsWith("claude-code/") ? 200 : 429,
-          body: {
-            five_hour: { utilization: 10, resets_at: null },
-            seven_day: { utilization: 50, resets_at: "2099-01-01T00:00:00Z" },
-            limits: [
-              {
-                kind: "weekly_scoped",
-                percent: 80,
-                resets_at: null,
-                scope: { model: { display_name: "Fable" } },
-              },
-            ],
-          },
-        }),
-      });
-      const api = yield* test.api;
-      const { accounts: result } = yield* api.readAccounts(config);
-      expect(
-        result[0]?.usageLimits.windows.map((window) => [window.id, window.usedPercent]),
-      ).toEqual([
-        ["five_hour", 10],
-        ["seven_day", 50],
-        ["seven_day_fable", 80],
-      ]);
-    }),
-  );
-
-  it.effect("reads an xAI account as Grok with Grok CLI headers", () =>
-    Effect.gen(function* () {
-      const test = fixture({
-        accounts: [{ id: "xai.json", auth_index: "x", provider: "xai", email: "x@example.com" }],
-        upstream: () => ({
-          status: 200,
-          body: {
-            config: {
-              creditUsagePercent: 40,
-              currentPeriod: { type: "USAGE_PERIOD_TYPE_WEEKLY", end: "2099-01-01T00:00:00Z" },
-            },
-          },
-        }),
-      });
-      const {
-        accounts: [account],
-      } = yield* (yield* test.api).readAccounts(config);
-      expect(account).toMatchObject({ driver: "grok", email: "x@example.com" });
-      expect(account?.usageLimits.windows).toMatchObject([
-        { id: "subscription", kind: "weekly", usedPercent: 40 },
-      ]);
-      const call = test.requests.find((request) => request.body?.url)?.body;
-      expect(call?.method).toBe("GET");
-      expect(call?.url).toBe("https://cli-chat-proxy.grok.com/v1/billing?format=credits");
-      expect(call?.header).toMatchObject({
-        "x-xai-token-auth": "xai-grok-cli",
-        "x-grok-client-version": expect.any(String),
-        "User-Agent": expect.stringMatching(/^grok-cli\//),
-      });
-    }),
-  );
-
-  it.effect("pins redemption to the displayed credit and clears only that account's cooldown", () =>
+  it.effect("preserves a hub path that only ends with the panel filename", () =>
     Effect.gen(function* () {
       const test = fixture();
       const api = yield* test.api;
-      expect(yield* api.consume(config, "second.json", "credit-b")).toEqual({ outcome: "reset" });
-      expect(yield* api.consume(config, "second.json", "credit-b")).toEqual({ outcome: "reset" });
-      const redemptions = test.requests.filter((request) =>
-        request.body?.url?.endsWith("/consume"),
+      yield* api.readAccounts({ ...config, url: "https://tools.test/team-management.html" });
+      expect(test.requests.length).toBeGreaterThan(0);
+      expect(
+        test.requests.every((request) =>
+          request.path.startsWith("/team-management.html/v0/management/"),
+        ),
+      ).toBe(true);
+    }),
+  );
+
+  it.effect("skips disabled accounts and rejects reset-credit redemption cleanly", () =>
+    Effect.gen(function* () {
+      const disabledTest = fixture({ accounts: [{ ...accounts[0]!, disabled: true }] });
+      const disabledApi = yield* disabledTest.api;
+      expect(yield* disabledApi.readAccounts(config)).toEqual([]);
+      expect((yield* Effect.flip(disabledApi.consume(config, "first.json", "credit"))).detail).toBe(
+        "The Codex hub account is missing or disabled.",
       );
-      expect(redemptions).toHaveLength(2);
-      expect(redemptions[0]?.body?.data).toBe(redemptions[1]?.body?.data);
-      expect(redemptions[0]?.body?.data).toBe(
-        encodeJson({
-          redeem_request_id: "519d5243-011a-5b7b-91f3-44d85f095705",
-          credit_id: "credit-b",
-        }),
+      expect(disabledTest.requests.every((request) => request.path.endsWith("/auth-files"))).toBe(
+        true,
+      );
+
+      const enabledTest = fixture();
+      const enabledApi = yield* enabledTest.api;
+      expect((yield* Effect.flip(enabledApi.consume(config, "first.json", "credit"))).detail).toBe(
+        "Reset credit redemption is not supported for CLIProxyAPI accounts.",
       );
       expect(
-        test.requests
-          .filter((request) => request.path.endsWith("/reset-quota"))
-          .map((request) => request.body?.auth_index),
-      ).toEqual(["b", "b"]);
-    }),
-  );
-
-  it.effect("skips disabled accounts and rejects redemption on them", () =>
-    Effect.gen(function* () {
-      const test = fixture({ accounts: [{ ...accounts[0]!, disabled: true }] });
-      const api = yield* test.api;
-      expect(yield* api.readAccounts(config)).toEqual({ accounts: [], unreadProviders: [] });
-      expect((yield* api.consume(config, "first.json", "credit").pipe(Effect.result))._tag).toBe(
-        "Failure",
+        (yield* Effect.flip(enabledApi.consume(config, "missing.json", "credit"))).detail,
+      ).toBe("The Codex hub account is missing or disabled.");
+      expect(enabledTest.requests.every((request) => request.path.endsWith("/auth-files"))).toBe(
+        true,
       );
-      expect(test.requests.every((request) => request.path.endsWith("/auth-files"))).toBe(true);
-    }),
-  );
-
-  it.effect("names the providers of enabled accounts it cannot read", () =>
-    Effect.gen(function* () {
-      const test = fixture({
-        accounts: [
-          { id: "kimi.json", auth_index: "k", provider: "kimi-ai" },
-          { id: "gemini.json", auth_index: "g", provider: "antigravity" },
-          { id: "other.json", auth_index: "o", provider: "kimi-ai" },
-          { id: "off.json", auth_index: "x", provider: "qwen", disabled: true },
-        ],
-      });
-      const api = yield* test.api;
-      expect(yield* api.readAccounts(config)).toEqual({
-        accounts: [],
-        unreadProviders: ["antigravity", "kimi-ai"],
-      });
-      expect(test.requests.every((request) => request.path.endsWith("/auth-files"))).toBe(true);
     }),
   );
 });

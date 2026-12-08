@@ -607,126 +607,52 @@ describe("ProviderInstanceRegistry — multi-instance codex slice", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  const makeClaudeResetRegistry = (
-    claim: { result: string; usageFailsAfterClaim: boolean },
-    usageAccess: "allowed" | undefined,
-  ) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const fixtures = yield* makeTildeProviderFixtures();
-      const marker = path.join(fixtures.claudeHomePath, "redeemed");
-      let usageReads = 0;
-      yield* fs.writeFileString(
-        path.join(fixtures.claudeHomePath, ".credentials.json"),
-        '{"claudeAiOauth":{"accessToken":"fake-token"}}',
-      );
-      yield* fs.writeFileString(
-        path.join(fixtures.claudeHomePath, ".claude.json"),
-        '{"oauthAccount":{"organizationUuid":"fake-org"}}',
-      );
-      const client = HttpClient.make((request) =>
-        Effect.gen(function* () {
-          if (request.url.endsWith("/api/oauth/usage")) {
-            usageReads += 1;
-            return HttpClientResponse.fromWeb(
-              request,
-              Response.json({
-                cedar_ember: {
-                  eligible: true,
-                  next_grant_id: "grant_a",
-                  grants: [{ id: "grant_a", resets_left: 1, usable_now: true }],
-                },
-              }),
-            );
-          }
-          if (request.url.endsWith("/reset_rate_limits")) {
-            yield* fs.writeFileString(marker, "redeemed").pipe(Effect.orDie);
-            return HttpClientResponse.fromWeb(request, Response.json({ result: claim.result }));
-          }
-          return HttpClientResponse.fromWeb(request, Response.json({ version: "0.0.0" }));
-        }),
-      );
-      const instanceId = ProviderInstanceId.make("claude_reset");
-      const entry: ProviderInstanceConfig = {
-        driver: ProviderDriverKind.make("claudeAgent"),
-        enabled: true,
-        ...(usageAccess === undefined ? {} : { usageAccess }),
-        environment: [
-          { name: "T3_CLAUDE_RESET_MARKER", value: marker, sensitive: false },
-          ...(claim.usageFailsAfterClaim
-            ? [{ name: "T3_CLAUDE_USAGE_FAILS_AFTER_CLAIM", value: "1", sensitive: false }]
-            : []),
-        ],
-        config: makeClaudeConfig({
-          enabled: true,
-          binaryPath: fixtures.claudeBinaryPath,
-          homePath: fixtures.claudeHomePath,
-        }),
-      };
-      const { registry, mutator } = yield* makeProviderInstanceRegistry({
-        drivers: [ClaudeDriver],
-        configMap: { [instanceId]: entry },
-      }).pipe(Effect.provideService(HttpClient.HttpClient, client));
-      return { registry, mutator, instanceId, entry, usageReads: () => usageReads };
-    });
-
-  const redeemClaudeReset = (claim: { result: string; usageFailsAfterClaim: boolean }) =>
-    Effect.gen(function* () {
-      const { registry, instanceId } = yield* makeClaudeResetRegistry(claim, "allowed");
-      const instance = yield* registry.getInstance(instanceId);
-      expect(instance).toBeDefined();
-      const before = yield* instance!.snapshot.refresh;
-      expect(before.usageLimits?.windows[0]?.usedPercent).toBe(100);
-      expect(before.usageLimits?.resetCredits?.nextCreditId).toBe("grant_a");
-      const outcome = yield* instance!.consumeResetCredit!(undefined).pipe(Effect.result);
-      return { outcome, after: yield* instance!.snapshot.getSnapshot };
-    }).pipe(
-      // macOS logins live in the Keychain, where resets are never read.
-      Effect.provideService(HostProcess.Platform, "linux"),
-      Effect.provide(layerTest),
-    );
-
   it.live.skipIf(windowsHost)(
-    "reads Claude's sign-in for its organization and reset credits only once usage access is allowed",
+    "preserves official SDK usage without scraping .credentials.json or offering reset credits",
     () =>
       Effect.gen(function* () {
-        const { registry, mutator, instanceId, entry, usageReads } = yield* makeClaudeResetRegistry(
-          { result: "reset", usageFailsAfterClaim: false },
-          undefined,
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const fixtures = yield* makeTildeProviderFixtures();
+        yield* fs.writeFileString(
+          path.join(fixtures.claudeHomePath, ".credentials.json"),
+          '{"claudeAiOauth":{"accessToken":"fake-token"}}',
         );
+        yield* fs.writeFileString(
+          path.join(fixtures.claudeHomePath, ".claude.json"),
+          '{"oauthAccount":{"organizationUuid":"fake-org"}}',
+        );
+        const client = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            if (new URL(request.url).hostname === "api.anthropic.com") {
+              return yield* Effect.die(`Unexpected Anthropic API request: ${request.url}`);
+            }
+            return HttpClientResponse.fromWeb(request, Response.json({ version: "0.0.0" }));
+          }),
+        );
+        const instanceId = ProviderInstanceId.make("claude_reset");
+        const { registry } = yield* makeProviderInstanceRegistry({
+          drivers: [ClaudeDriver],
+          configMap: {
+            [instanceId]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              environment: [],
+              config: makeClaudeConfig({
+                enabled: true,
+                binaryPath: fixtures.claudeBinaryPath,
+                homePath: fixtures.claudeHomePath,
+              }),
+            },
+          },
+        }).pipe(Effect.provideService(HttpClient.HttpClient, client));
         const instance = yield* registry.getInstance(instanceId);
-        const before = yield* instance!.snapshot.refresh;
-        expect(before.usageLimits?.windows[0]?.usedPercent).toBe(100);
-        expect(before.usageLimits?.resetCredits).toBeUndefined();
-        expect(before.auth.workspaceId).toBeUndefined();
-        expect(usageReads()).toBe(0);
-
-        // The limits-only refresh waits for usage access too.
-        yield* instance!.snapshot.refreshUsage!();
-        const limitsOnly = yield* instance!.snapshot.getSnapshot;
-        expect(limitsOnly.usageLimits?.resetCredits).toBeUndefined();
-        expect(limitsOnly.auth.workspaceId).toBeUndefined();
-        expect(usageReads()).toBe(0);
-
-        yield* mutator.reconcile({ [instanceId]: { ...entry, usageAccess: "allowed" } });
-        // Granting access keeps the running instance, so its sessions survive.
-        expect(yield* registry.getInstance(instanceId)).toBe(instance);
-        const after = yield* instance!.snapshot.refresh;
-        expect(after.usageLimits?.resetCredits?.nextCreditId).toBe("grant_a");
-        expect(after.auth.workspaceId).toBe("fake-org");
+        expect(instance).toBeDefined();
+        const snapshot = yield* instance!.snapshot.refresh;
+        expect(snapshot.usageLimits?.windows[0]?.usedPercent).toBe(100);
+        expect(snapshot.usageLimits?.resetCredits).toBeUndefined();
+        expect(instance!.consumeResetCredit).toBeUndefined();
       }).pipe(Effect.provideService(HostProcess.Platform, "linux"), Effect.provide(layerTest)),
-  );
-
-  it.live.skipIf(windowsHost)("refreshes Claude usage after redeeming a reset", () =>
-    Effect.gen(function* () {
-      const { outcome, after } = yield* redeemClaudeReset({
-        result: "reset",
-        usageFailsAfterClaim: false,
-      });
-      expect(outcome).toMatchObject({ _tag: "Success", success: "reset" });
-      expect(after.usageLimits?.windows[0]?.usedPercent).toBe(0);
-    }),
   );
 
   const makeClaudeCacheFixture = Effect.fnUntraced(function* (

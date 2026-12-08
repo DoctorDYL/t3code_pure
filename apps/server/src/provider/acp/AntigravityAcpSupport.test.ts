@@ -10,6 +10,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import {
+  antigravityClientInfo,
   applyAntigravityAcpModelSelection,
   antigravityPermissionDisposition,
   antigravityServesT3Code,
@@ -79,6 +80,11 @@ describe("Antigravity system prompt append", () => {
         ? { antigravity: { systemPrompt: { append: "<pull_request_linking/>" } } }
         : undefined,
     );
+    expect(antigravityClientInfo()).toEqual({
+      name: "t3-code",
+      title: "T3 Code",
+      version: expect.any(String),
+    });
   });
 });
 
