@@ -86,7 +86,7 @@ const make = Effect.gen(function* () {
   const handle = Effect.fn("TaskCache.handle")(
     function* (request: Request, context: Pick<Cloudflare.ExecutionContext, "waitUntil">) {
       const url = new URL(request.url);
-      const route = /^\/projects\/t3code\/(fetch|store|telemetry|blob\/([0-9a-f-]{36}))$/.exec(
+      const route = /^\/projects\/t3code\/(fetch|store|blob\/([0-9a-f-]{36}))$/.exec(
         url.pathname,
       );
       const operation = route?.[1] ?? "unknown";

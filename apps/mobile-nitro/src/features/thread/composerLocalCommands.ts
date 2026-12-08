@@ -96,7 +96,7 @@ export function useComposerLocalCommands(threadRef: ScopedThreadRef, hasThread: 
         config?.usageLimitSources ?? [],
       ),
     hasCompactableConversation: hasThread && shell?.latestUserMessageAt != null,
-    codexFeedback: hasThread && provider?.driver === "codex",
+    codexFeedback: false,
     activeProviderThreadId: shell?.activeProviderThreadId ?? null,
   };
 }

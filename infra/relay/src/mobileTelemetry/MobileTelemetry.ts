@@ -250,77 +250,10 @@ const make = Effect.gen(function* () {
   }, Effect.timeoutOption(UPSTREAM_TIMEOUT));
 
   const handle = Effect.fn("relay.mobile_telemetry.ingest")(function* (
-    request: HttpServerRequest.HttpServerRequest,
-    {
-      projectId,
-      signal,
-    }: { readonly projectId: string; readonly signal: RelayMobileTelemetrySignal },
+    _request: HttpServerRequest.HttpServerRequest,
+    _params: { readonly projectId: string; readonly signal: RelayMobileTelemetrySignal },
   ) {
-    const outcome = (value: string) =>
-      Effect.annotateCurrentSpan({ "relay.mobile_telemetry.outcome": value });
-    yield* Effect.annotateCurrentSpan({
-      "relay.mobile_telemetry.project_id": projectId,
-      "relay.mobile_telemetry.signal": signal,
-    });
-
-    const clientIp = request.headers["cf-connecting-ip"] ?? "unknown";
-    if (!(yield* rateLimiter.allow(clientIp))) {
-      yield* outcome("rate_limited");
-      return errorResponse(429, "rate_limited", {
-        "retry-after": String(MOBILE_TELEMETRY_RATE_LIMIT.periodSeconds),
-      });
-    }
-
-    const read = yield* (
-      hasNoBody(request)
-        ? Effect.succeed(new Uint8Array(0))
-        : readCapped(request.stream, MOBILE_TELEMETRY_MAX_BODY_BYTES)
-    ).pipe(Effect.result);
-    if (Result.isFailure(read)) {
-      const tooLarge = read.failure._tag === "BodyTooLarge";
-      yield* outcome(tooLarge ? "body_too_large" : "body_unreadable");
-      return errorResponse(tooLarge ? 413 : 400, tooLarge ? "body_too_large" : "invalid_body");
-    }
-    yield* Effect.annotateCurrentSpan({ "relay.mobile_telemetry.bytes": read.success.length });
-
-    // Forwarding matters more than symbolication: on any defect the payload goes through as sent.
-    const body =
-      signal === "logs"
-        ? ((yield* symbolicateLogs(read.success).pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("Mobile stack symbolication failed", { cause }).pipe(
-                Effect.as(undefined),
-              ),
-            ),
-          )) ?? read.success)
-        : read.success;
-
-    const upstream = yield* forward(settings.destinations[signal], body).pipe(Effect.result);
-    if (Result.isFailure(upstream)) {
-      yield* outcome("upstream_unavailable");
-      return errorResponse(502, "upstream_unavailable");
-    }
-    if (Option.isNone(upstream.success)) {
-      yield* outcome("upstream_timeout");
-      return errorResponse(504, "upstream_timeout");
-    }
-    const { response, body: responseBody } = upstream.success.value;
-    yield* outcome("forwarded");
-    yield* Effect.annotateCurrentSpan({
-      "relay.mobile_telemetry.upstream_status": response.status,
-    });
-    // Observe's retry and partial-success handling reads only these from Axiom's answer.
-    const contentType = response.headers["content-type"];
-    const retryAfter = response.headers["retry-after"];
-    const headers = retryAfter === undefined ? undefined : { "retry-after": retryAfter };
-    if (responseBody.length === 0) {
-      return HttpServerResponse.empty({ status: response.status, ...(headers ? { headers } : {}) });
-    }
-    return HttpServerResponse.uint8Array(responseBody, {
-      status: response.status,
-      ...(headers ? { headers } : {}),
-      ...(contentType ? { contentType } : {}),
-    });
+    return errorResponse(404, "disabled");
   });
 
   return MobileTelemetry.of({ handle });
