@@ -246,6 +246,15 @@ export class TerminalManager extends Context.Service<
 
     readonly hasActiveSubprocess: (input: { readonly threadId: string }) => Effect.Effect<boolean>;
 
+    readonly listForThread: (input: {
+      readonly threadId: string;
+    }) => Effect.Effect<ReadonlyArray<TerminalSummary>>;
+
+    readonly getSnapshot: (input: {
+      readonly threadId: string;
+      readonly terminalId: string;
+    }) => Effect.Effect<TerminalSessionSnapshot | null>;
+
     readonly subscribe: (
       listener: (event: TerminalEvent) => Effect.Effect<void>,
       registerCleanup?: (stop: () => void) => void,
@@ -4009,6 +4018,21 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     return Option.isSome(yield* Effect.findFirst(running, isActive));
   });
 
+  const listForThread: TerminalManager["Service"]["listForThread"] = Effect.fn(
+    "terminal.listForThread",
+  )(function* (input) {
+    const threadSessions = yield* sessionsForThread(input.threadId);
+    return threadSessions.map(summary);
+  });
+
+  const getSnapshot: TerminalManager["Service"]["getSnapshot"] = Effect.fn("terminal.getSnapshot")(
+    function* (input) {
+      const threadSessions = yield* sessionsForThread(input.threadId);
+      const matched = threadSessions.find((session) => session.terminalId === input.terminalId);
+      return matched === undefined ? null : snapshot(matched);
+    },
+  );
+
   return TerminalManager.of({
     open,
     getShell,
@@ -4023,6 +4047,8 @@ export const makeWithOptions = Effect.fn("TerminalManager.makeWithOptions")(func
     closeIdle,
     closeOnSettle,
     hasActiveSubprocess,
+    listForThread,
+    getSnapshot,
     subscribe,
     subscribeMetadata,
   });
