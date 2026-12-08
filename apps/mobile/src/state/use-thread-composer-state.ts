@@ -805,10 +805,7 @@ export function useThreadComposerState(input: {
     const provider = serverConfig?.providers.find(
       (entry) => entry.instanceId === modelSelection.instanceId,
     );
-    const feedbackCommand =
-      attachments.length === 0 && provider?.driver === "codex"
-        ? parseCodexFeedbackCommand(text)
-        : null;
+    const feedbackCommand: ReturnType<typeof parseCodexFeedbackCommand> = null;
     if (feedbackCommand) {
       if (!readEnvironmentScope(selectedThreadShell.environmentId, AuthOrchestrationOperateScope))
         return null;
