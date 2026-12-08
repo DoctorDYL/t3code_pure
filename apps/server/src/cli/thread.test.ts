@@ -306,8 +306,8 @@ it.effect("--wait follows the sent run to its continuation's terminal status", (
     assert.deepStrictEqual(
       calls.filter((entry) => entry.tool === "t3_thread_wait").map((entry) => entry.args),
       [
-        { threadId, runId, timeoutMs: 15_000 },
-        { threadId, runId, timeoutMs: 15_000 },
+        { threadId, runId, timeoutMs: 15_000, stopOnBlocked: true },
+        { threadId, runId, timeoutMs: 15_000, stopOnBlocked: true },
       ],
     );
   }),
@@ -352,8 +352,14 @@ it.effect("--wait lasts until background work the agent waits on wakes it and th
     assert.deepStrictEqual(
       calls.filter((entry) => entry.tool === "t3_thread_wait").map((entry) => entry.args),
       [
-        { threadId, runId, timeoutMs: 15_000 },
-        { threadId, runId, timeoutMs: 15_000, untilDelegatedWorkSettled: true },
+        { threadId, runId, timeoutMs: 15_000, stopOnBlocked: true },
+        {
+          threadId,
+          runId,
+          timeoutMs: 15_000,
+          stopOnBlocked: true,
+          untilDelegatedWorkSettled: true,
+        },
       ],
     );
     assert.deepStrictEqual(outcome, {
@@ -773,4 +779,92 @@ it.live("resolves a path inside a git worktree of the project's repository to th
     yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllEnvs()));
     assert.deepStrictEqual(yield* resolveFrom([sample], path.join(worktree, "pkg")), sample);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("--wait returns needs_input immediately when t3_thread_wait reports blocked", () =>
+  Effect.gen(function* () {
+    const { tools, calls } = scriptedTools({
+      t3_thread_wait: [{ threadId, runId, status: "waiting", timedOut: false, blocked: true }],
+    });
+
+    const outcome = yield* waitForRun(tools, threadId, runId);
+
+    assert.deepStrictEqual(outcome, { type: "needs_input" });
+    assert.deepStrictEqual(
+      calls.map((entry) => entry.tool),
+      ["t3_thread_wait"],
+    );
+  }),
+);
+
+it.effect("thread wait --until blocked --json succeeds when the thread blocks on input", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-wait-" });
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: yield* makePersistedServerRuntimeState({
+        config: { host: "127.0.0.1", devUrl: undefined },
+        port: 3_773,
+      }),
+    });
+    const calls: Array<{ readonly tool: string; readonly args: Record<string, unknown> }> = [];
+    using _session = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(
+      Effect.succeed({
+        call: (tool, args) => {
+          calls.push({ tool, args });
+          return Effect.succeed({
+            structuredContent: {
+              threadId,
+              runId,
+              status: "waiting",
+              timedOut: false,
+              blocked: true,
+            },
+          });
+        },
+      }),
+    );
+
+    const run = Command.runWith(threadCommand, { version: "0.0.0-test" });
+    yield* run([
+      "wait",
+      threadId,
+      "--until",
+      "blocked",
+      "--timeout",
+      "5000",
+      "--json",
+      "--base-dir",
+      baseDir,
+    ]);
+
+    const lines = yield* TestConsole.logLines;
+    assert.strictEqual(lines.length, 1);
+    assert.deepStrictEqual(JSON.parse(String(lines[0])), {
+      threadId,
+      runId,
+      status: "waiting",
+      blocked: true,
+      timedOut: false,
+    });
+    assert.deepStrictEqual(calls, [
+      {
+        tool: "t3_thread_wait",
+        args: { threadId, timeoutMs: 5_000, stopOnBlocked: true },
+      },
+    ]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        NetService.layer,
+        TestConsole.layer,
+        ConfigProvider.layer(ConfigProvider.fromEnv({})),
+      ),
+    ),
+  ),
 );

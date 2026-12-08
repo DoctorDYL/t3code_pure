@@ -638,6 +638,7 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
         threadId,
         runId,
         timeoutMs,
+        stopOnBlocked: true,
         ...(untilDelegatedWorkSettled ? { untilDelegatedWorkSettled } : {}),
       },
       OrchestratorMcpThreadWaitResult,
@@ -652,19 +653,22 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
   const ownRun = Effect.gen(function* () {
     while (true) {
       const waited = yield* waitSlice(WAIT_SLICE_MS);
-      if (!waited.timedOut) return ended(waited);
-      // A pending request on this run, or on an earlier run this one is queued
-      // behind, blocks it until someone answers.
+      if (!waited.timedOut) {
+        return waited.blocked === true
+          ? ({ type: "needs_input" } satisfies WaitOutcome)
+          : ended(waited);
+      }
+      // Fallback for older servers that do not support `stopOnBlocked`.
       const { thread } = yield* tools.call(
         "t3_thread_read",
         { threadId, limit: 1, runLimit: 1 },
         OrchestratorMcpThreadReadResult,
       );
       if (thread.pendingRequestCount > 0) {
-        // The count is thread-wide: if this run ended since the slice, the
-        // request belongs to a later run.
         const recheck = yield* waitSlice(1);
-        return recheck.timedOut ? ({ type: "needs_input" } satisfies WaitOutcome) : ended(recheck);
+        return recheck.timedOut || recheck.blocked === true
+          ? ({ type: "needs_input" } satisfies WaitOutcome)
+          : ended(recheck);
       }
     }
   });
@@ -685,6 +689,9 @@ export const waitForRun = Effect.fn("cli.thread.waitForRun")(function* (
   let workOutlivedRun = false;
   while (true) {
     const waited = yield* waitSlice(WAIT_SLICE_MS, true);
+    if (!waited.timedOut && waited.blocked === true) {
+      return { type: "needs_input" } satisfies WaitOutcome;
+    }
     // `resultRun` is the thread's latest finished run, whoever sent it.
     const result = waited.timedOut ? undefined : waited.resultRun;
     // A later run can submit the result the asked run owes, so read it again.
@@ -1108,12 +1115,113 @@ const threadShowCommand = Command.make("show", {
   ),
 );
 
+const threadWaitCommand = Command.make("wait", {
+  ...projectLocationFlags,
+  thread: threadArgument,
+  run: Flag.optional(
+    Flag.String("run").pipe(
+      Flag.withDescription("Wait for a specific run id instead of the latest."),
+    ),
+  ),
+  until: Flag.String("until").pipe(
+    Flag.withSchema(Schema.Literals(["terminal", "blocked", "any"])),
+    Flag.withDescription(
+      "Condition to wait for: terminal (finished run), blocked (waiting for human input), or any (whichever happens first).",
+    ),
+    Flag.withDefault("any" as const),
+  ),
+  timeout: Flag.optional(
+    Flag.Int("timeout").pipe(Flag.withDescription("Maximum wait time in milliseconds.")),
+  ),
+  json: jsonFlag,
+}).pipe(
+  Command.withDescription("Wait until a thread finishes or blocks on human input."),
+  Command.withHandler((flags) =>
+    Effect.gen(function* () {
+      const threadId = yield* decodeThreadId(flags.thread);
+      const runId = Option.isSome(flags.run)
+        ? yield* Schema.decodeUnknownEffect(RunId)(flags.run.value).pipe(
+            Effect.mapError(
+              () => new ThreadUsageError({ detail: `Invalid run id '${flags.run.value}'.` }),
+            ),
+          )
+        : undefined;
+      const timeoutMs = Option.getOrUndefined(flags.timeout);
+      if (timeoutMs !== undefined && timeoutMs <= 0) {
+        return yield* new ThreadUsageError({ detail: "--timeout must be a positive integer." });
+      }
+      const stopOnBlocked = flags.until === "blocked" || flags.until === "any";
+      yield* withThreadTools(
+        flags,
+        Effect.fn("cli.thread.wait")(function* (tools) {
+          const waited = yield* tools.call(
+            "t3_thread_wait",
+            {
+              threadId,
+              ...(runId === undefined ? {} : { runId }),
+              ...(timeoutMs === undefined ? {} : { timeoutMs }),
+              ...(stopOnBlocked ? { stopOnBlocked: true } : {}),
+            },
+            OrchestratorMcpThreadWaitResult,
+          );
+          const blocked = waited.blocked === true || waited.status === "waiting";
+          if (flags.json) {
+            yield* printJson({
+              threadId: waited.threadId,
+              runId: waited.runId,
+              status: waited.status,
+              blocked,
+              timedOut: waited.timedOut,
+              ...(waited.output === undefined ? {} : { output: waited.output }),
+            });
+          } else {
+            yield* Console.log(
+              [
+                waited.threadId,
+                waited.status,
+                blocked ? "blocked" : waited.timedOut ? "timed_out" : "settled",
+              ].join("  "),
+            );
+          }
+          if (waited.timedOut) {
+            return yield* new ThreadRunEndedError({
+              threadId: waited.threadId,
+              status: waited.status,
+              error: "Wait timed out before reaching target state.",
+            });
+          }
+          if (flags.until === "blocked") {
+            if (!blocked) {
+              return yield* new ThreadRunEndedError({
+                threadId: waited.threadId,
+                status: waited.status,
+                error: `Thread ended with status '${waited.status}' without blocking.`,
+              });
+            }
+            return;
+          }
+          if (blocked) {
+            return yield* new ThreadNeedsInputError({ threadId: waited.threadId });
+          }
+          if (waited.status !== "completed" && waited.status !== "idle") {
+            return yield* new ThreadRunEndedError({
+              threadId: waited.threadId,
+              status: waited.status,
+            });
+          }
+        }),
+      );
+    }).pipe(reportThreadErrors),
+  ),
+);
+
 export const threadCommand = Command.make("thread").pipe(
-  Command.withDescription("Start, message, and read threads on the running server."),
+  Command.withDescription("Start, message, wait for, and read threads on the running server."),
   Command.withSubcommands([
     threadListCommand,
     threadStartCommand,
     threadSendCommand,
     threadShowCommand,
+    threadWaitCommand,
   ]),
 );

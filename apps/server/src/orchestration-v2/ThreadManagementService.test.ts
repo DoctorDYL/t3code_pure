@@ -638,6 +638,71 @@ it.effect("waitForThread settles delegated work on a thread rolled back past its
   }),
 );
 
+it.effect(
+  "waitForThread wakes immediately on runtime-request.updated when stopOnBlocked is true",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:thread-management:wait-blocked");
+      const threadId = ThreadId.make("thread:thread-management:wait-blocked");
+      const runId = RunId.make("run:thread-management:wait-blocked");
+      const events = yield* Queue.unbounded<never>();
+      const subscribed = yield* Deferred.make<void>();
+      let runtimeRequests: ReadonlyArray<Record<string, unknown>> = [];
+      const layerTest = ThreadManagementService.layer.pipe(
+        Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            getThreadEventSequence: () => Effect.succeed(0),
+            restartContinuationPending: () => Effect.succeed(false),
+            streamStoredEventsFrom: (input) =>
+              input.eventType === "runtime-request.updated"
+                ? Stream.unwrap(
+                    Deferred.succeed(subscribed, undefined).pipe(
+                      Effect.as(Stream.fromQueue(events)),
+                    ),
+                  )
+                : Stream.never,
+            getThreadRecords: () =>
+              Effect.succeed({
+                thread: { id: threadId, projectId, deletedAt: null },
+                runs: [{ id: runId, status: "running", ordinal: 1 }],
+                runtimeRequests,
+              } as never),
+          }),
+        ),
+        Layer.provide(ServerSettings.layerTest()),
+        Layer.provide(layerReceiptsTest),
+      );
+      const service = yield* ThreadManagementService.ThreadManagementService.pipe(
+        Effect.provide(layerTest),
+      );
+
+      const fiber = yield* service
+        .waitForThread({ projectId, threadId, runId, timeoutMs: 60_000, stopOnBlocked: true })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(subscribed);
+
+      runtimeRequests = [
+        {
+          id: "req-1",
+          status: "pending",
+          responseCapability: { type: "live" },
+        },
+      ];
+      yield* Queue.offer(events, {
+        sequence: 1,
+        event: { type: "runtime-request.updated", payload: {} },
+      } as never);
+
+      const result = yield* Fiber.join(fiber);
+      expect(result).toMatchObject({
+        timedOut: false,
+        blocked: true,
+        run: { id: runId, status: "running" },
+      });
+    }),
+);
+
 it.effect("waitForThread waits for output only from a run that was asked for one", () =>
   Effect.gen(function* () {
     const projectId = ProjectId.make("project:thread-management:wait-output");
