@@ -53,6 +53,7 @@ import {
 } from "../cloud/config.ts";
 import { EnvironmentSigningKey } from "../cloud/environmentKeys.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -1039,16 +1040,40 @@ export const make = Effect.gen(function* () {
         ),
       );
       yield* forkParked(
-        Stream.runForEach(threads.streamDomainEvents, (event) => {
-          const threadId = eventThreadId(event);
-          if (!shouldPublishAgentAwarenessEvent(event)) {
-            return Effect.void;
-          }
-          return Effect.logDebug("agent activity publishing queued thread publish", {
-            eventType: event.type,
-            threadId,
-          }).pipe(Effect.andThen(enqueueThreadPublish(threadId)));
-        }),
+        Stream.runForEach(
+          Orchestrator.streamFilteredDomainEvents(threads, {
+            eventTypes: [
+              "thread.created",
+              "thread.archived",
+              "thread.unarchived",
+              "thread.deleted",
+              "thread.metadata-updated",
+              "thread.pull-request-link-updated",
+              "thread.pull-request-synced",
+              "thread.issue-synced",
+              "thread.settled",
+              "thread.model-selection-updated",
+              "thread.provider-switched",
+              "run.created",
+              "run.updated",
+              "runtime-request.updated",
+              "subagent.updated",
+              "provider-thread.updated",
+              "turn-item.updated",
+            ],
+            filter: shouldPublishAgentAwarenessEvent,
+          }),
+          (event) => {
+            const threadId = eventThreadId(event);
+            if (!shouldPublishAgentAwarenessEvent(event)) {
+              return Effect.void;
+            }
+            return Effect.logDebug("agent activity publishing queued thread publish", {
+              eventType: event.type,
+              threadId,
+            }).pipe(Effect.andThen(enqueueThreadPublish(threadId)));
+          },
+        ),
       );
     },
   );

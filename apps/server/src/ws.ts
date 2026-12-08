@@ -4621,7 +4621,7 @@ export const layerWsRpc = (
         [WS_METHODS.subscribeServerLifecycle]: (_input) =>
           Stream.unwrap(
             Effect.gen(function* () {
-              const liveBuffer = yield* Queue.unbounded<ServerLifecycleStreamEvent>();
+              const liveBuffer = yield* Queue.sliding<ServerLifecycleStreamEvent>(64);
               yield* Effect.forkScoped(
                 lifecycleEvents.stream.pipe(
                   Stream.runForEach((event) => Queue.offer(liveBuffer, event)),
@@ -4641,9 +4641,9 @@ export const layerWsRpc = (
         [WS_METHODS.subscribeAuthAccess]: (_input) =>
           Stream.unwrap(
             Effect.gen(function* () {
-              const liveBuffer = yield* Queue.unbounded<
+              const liveBuffer = yield* Queue.sliding<
                 PairingGrantStore.BootstrapCredentialChange | SessionStore.SessionCredentialChange
-              >();
+              >(64);
               // Each store subscribes only when consumed, so start both before the snapshot read.
               yield* Effect.forkScoped(
                 Stream.runForEach(bootstrapCredentials.streamChanges, (change) =>

@@ -273,6 +273,66 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
     }),
   );
 
+  it.effect(
+    "rejects a truncated release archive without extracting or modifying an existing live binary",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-truncated-" });
+        const liveVersion = "1.0.0";
+        const livePaths = pinnedRuntimePaths(path, baseDir, liveVersion, "linux");
+        yield* fs.makeDirectory(livePaths.versionDir, { recursive: true });
+        yield* fs.writeFileString(livePaths.entryPath, "#!/bin/sh\necho live-v1\n");
+        yield* fs.writeFileString(livePaths.sentinelPath, `${liveVersion}\n`);
+        const liveStatBefore = yield* fs.stat(livePaths.entryPath);
+
+        const checksums = yield* validChecksums;
+        const truncatedBytes = archiveBytes.slice(0, Math.floor(archiveBytes.length / 2));
+        const commands: string[] = [];
+        const targetPaths = pinnedRuntimePaths(path, baseDir, version, "linux");
+
+        const error = yield* ensurePinnedRuntimeInstalled({
+          baseDir,
+          version,
+          fs,
+          path,
+          platform: "linux",
+          arch: "x64",
+          httpClient: HttpClient.make((request) =>
+            Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                request.url.endsWith("/SHA256SUMS")
+                  ? new Response(checksums)
+                  : new Response(truncatedBytes, {
+                      status: 200,
+                      headers: { "content-length": String(truncatedBytes.length) },
+                    }),
+              ),
+            ),
+          ),
+          runner: extractingRunner(fs, path, commands),
+          validate: () => Effect.die("must not validate a truncated archive"),
+        }).pipe(Effect.flip);
+
+        assert.instanceOf(error, PinnedRuntimeInstallError);
+        assert.equal(error.step, "verifying the t3 release archive checksum");
+        assert.deepEqual(commands, []);
+        assert.isFalse(yield* fs.exists(targetPaths.versionDir));
+        assert.deepEqual(
+          (yield* fs.readDirectory(path.join(baseDir, "runtime", "versions"))).filter((entry) =>
+            entry.startsWith(".staging-"),
+          ),
+          [],
+        );
+        // Existing live binary stays untouched (same content and inode, preventing Linux/WSL SIGBUS).
+        assert.equal(yield* fs.readFileString(livePaths.entryPath), "#!/bin/sh\necho live-v1\n");
+        const liveStatAfter = yield* fs.stat(livePaths.entryPath);
+        assert.deepEqual(liveStatAfter.ino, liveStatBefore.ino);
+      }),
+  );
+
   it.effect("validates a staging tree before atomically publishing it", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

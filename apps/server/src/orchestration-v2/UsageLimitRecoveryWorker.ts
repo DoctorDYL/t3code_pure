@@ -79,6 +79,42 @@ export function limitRecoveryCommand(
   };
 }
 
+const LIMIT_RECOVERY_EVENT_TYPES: ReadonlyArray<OrchestrationV2DomainEvent["type"]> = [
+  "thread.created",
+  "thread.archived",
+  "thread.unarchived",
+  "thread.deleted",
+  "thread.metadata-updated",
+  "thread.pull-request-link-updated",
+  "thread.pull-request-synced",
+  "thread.issue-synced",
+  "thread.settled",
+  "thread.unsettled",
+  "thread.model-selection-updated",
+  "thread.provider-switched",
+  "thread.guest-share-updated",
+  "thread.snoozed",
+  "thread.unsnoozed",
+  "thread.auto-settle-set",
+  "thread.pinned",
+  "thread.unpinned",
+  "thread.pin-reordered",
+  "thread.active-reordered",
+  "thread.tags-updated",
+  "thread.visited",
+  "thread.visit-recorded",
+  "thread.marked-unread",
+  "thread.runtime-mode-updated",
+  "thread.interaction-mode-updated",
+  "run.created",
+  "run.updated",
+  "runtime-request.updated",
+  "provider-session.attached",
+  "provider-session.updated",
+  "provider-session.detached",
+  "turn-item.updated",
+];
+
 // Events that can make a thread a candidate or change its command; streaming items cannot.
 const affectsLimitRecovery = (event: OrchestrationV2DomainEvent) =>
   event.type.startsWith("thread.") ||
@@ -95,8 +131,12 @@ const makeSweep = Effect.gen(function* () {
   const settings = yield* ServerSettings.ServerSettingsService;
   const due = DueHint.make();
   yield* forkParked(
-    Stream.runForEach(orchestrator.streamDomainEvents, (event) =>
-      affectsLimitRecovery(event) ? due.invalidate : Effect.void,
+    Stream.runForEach(
+      Orchestrator.streamFilteredDomainEvents(orchestrator, {
+        eventTypes: LIMIT_RECOVERY_EVENT_TYPES,
+        filter: affectsLimitRecovery,
+      }),
+      (event) => (affectsLimitRecovery(event) ? due.invalidate : Effect.void),
     ),
   );
   yield* forkParked(Stream.runForEach(settings.streamChanges, () => due.invalidate));

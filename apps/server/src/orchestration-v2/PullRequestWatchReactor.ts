@@ -923,46 +923,54 @@ export const make = Effect.gen(function* () {
     const agentReads = yield* FiberMap.make<string>();
     const finished = new Set<string>();
     yield* forkParked(
-      Stream.runForEach(engine.streamDomainEvents, (event) => {
-        if (event.type === "run.updated") {
-          // A run can stop before its command reports that it ended.
-          const commands = agentEnds.get(event.threadId);
-          if (commands === undefined || !isTerminalRunStatus(event.payload.status)) {
+      Stream.runForEach(
+        Orchestrator.streamFilteredDomainEvents(engine, {
+          eventTypes: ["run.updated", "turn-item.updated"],
+          filter: (event) =>
+            event.type === "run.updated" ||
+            (event.type === "turn-item.updated" && event.payload.type === "command_execution"),
+        }),
+        (event) => {
+          if (event.type === "run.updated") {
+            // A run can stop before its command reports that it ended.
+            const commands = agentEnds.get(event.threadId);
+            if (commands === undefined || !isTerminalRunStatus(event.payload.status)) {
+              return Effect.void;
+            }
+            for (const id of commands.keys()) if (!finished.has(id)) commands.delete(id);
+            if (commands.size === 0) agentEnds.delete(event.threadId);
             return Effect.void;
           }
-          for (const id of commands.keys()) if (!finished.has(id)) commands.delete(id);
-          if (commands.size === 0) agentEnds.delete(event.threadId);
-          return Effect.void;
-        }
-        if (event.type !== "turn-item.updated") return Effect.void;
-        const item = event.payload;
-        if (
-          item.type !== "command_execution" ||
-          finished.has(item.id) ||
-          !isChangeRequestCloseCommand(item.input)
-        ) {
-          return Effect.void;
-        }
-        const commands = agentEnds.get(event.threadId) ?? new Map();
-        agentEnds.set(event.threadId, commands);
-        commands.set(item.id, changeRequestsClosedBy(item.input));
-        if (isOrchestrationV2WorkActive(item.status)) return Effect.void;
-        finished.add(item.id);
-        const done = Effect.sync(() => {
-          commands.delete(item.id);
-          if (commands.size === 0 && agentEnds.get(event.threadId) === commands) {
-            agentEnds.delete(event.threadId);
+          if (event.type !== "turn-item.updated") return Effect.void;
+          const item = event.payload;
+          if (
+            item.type !== "command_execution" ||
+            finished.has(item.id) ||
+            !isChangeRequestCloseCommand(item.input)
+          ) {
+            return Effect.void;
           }
-        });
-        // Some providers report a command that failed as completed.
-        return Effect.andThen(
-          item.status === "completed" && !commandIndicatesFailure(item) ? Effect.void : done,
-          FiberMap.run(
-            agentReads,
-            item.id,
-          )(readThreadWatches(event.threadId).pipe(Effect.ensuring(done))),
-        );
-      }).pipe(Effect.catchCause(logFailure("pull request watch command stream failed", {}))),
+          const commands = agentEnds.get(event.threadId) ?? new Map();
+          agentEnds.set(event.threadId, commands);
+          commands.set(item.id, changeRequestsClosedBy(item.input));
+          if (isOrchestrationV2WorkActive(item.status)) return Effect.void;
+          finished.add(item.id);
+          const done = Effect.sync(() => {
+            commands.delete(item.id);
+            if (commands.size === 0 && agentEnds.get(event.threadId) === commands) {
+              agentEnds.delete(event.threadId);
+            }
+          });
+          // Some providers report a command that failed as completed.
+          return Effect.andThen(
+            item.status === "completed" && !commandIndicatesFailure(item) ? Effect.void : done,
+            FiberMap.run(
+              agentReads,
+              item.id,
+            )(readThreadWatches(event.threadId).pipe(Effect.ensuring(done))),
+          );
+        },
+      ).pipe(Effect.catchCause(logFailure("pull request watch command stream failed", {}))),
     );
     // One feed per pull request: the host keeps one subscription per pull request and account.
     const feeds = yield* FiberMap.make<string>();
@@ -988,15 +996,21 @@ export const make = Effect.gen(function* () {
     // A watch's first read is its baseline, so it reads now: CI that finishes before the next
     // sweep would otherwise be taken as old news and never wake the thread.
     yield* forkParked(
-      Stream.runForEach(engine.streamDomainEvents, (event) => {
-        if (event.type !== "thread.pull-request-synced") return Effect.void;
-        const unread = visibleThreadPullRequests(event.payload.pullRequests ?? []).flatMap((link) =>
-          link.watch === undefined || lives.has(lifeKeyOf(event.threadId, link, link.watch))
-            ? []
-            : [threadPullRequestKeyOf(link)],
-        );
-        return Effect.forEach(new Set(unread), readOnChange, { discard: true });
-      }).pipe(Effect.catchCause(logFailure("pull request watch event stream failed", {}))),
+      Stream.runForEach(
+        Orchestrator.streamFilteredDomainEvents(engine, {
+          eventTypes: ["thread.pull-request-synced"],
+        }),
+        (event) => {
+          if (event.type !== "thread.pull-request-synced") return Effect.void;
+          const unread = visibleThreadPullRequests(event.payload.pullRequests ?? []).flatMap(
+            (link) =>
+              link.watch === undefined || lives.has(lifeKeyOf(event.threadId, link, link.watch))
+                ? []
+                : [threadPullRequestKeyOf(link)],
+          );
+          return Effect.forEach(new Set(unread), readOnChange, { discard: true });
+        },
+      ).pipe(Effect.catchCause(logFailure("pull request watch event stream failed", {}))),
     );
     yield* forkParked(
       sweep.pipe(

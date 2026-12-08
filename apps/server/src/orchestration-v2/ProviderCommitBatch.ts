@@ -313,6 +313,13 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
   const commitPrefix = (units: ReadonlyArray<Unit>, reason: Batch["reason"]) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
+        if (units.every(({ job }) => !job.stream.owner.active)) {
+          for (const { job, superseded } of units) {
+            yield* job.cancel;
+            for (const replaced of superseded) yield* replaced.cancel;
+          }
+          return units.length;
+        }
         const outcomes = new Map<Job, Exit.Exit<void, CommitBatchError>>();
         let taken = 0;
         const work = Effect.gen(function* () {
@@ -434,6 +441,7 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
       | Effect.Effect<boolean, never, R2>
       | ((event: A) => Effect.Effect<boolean, never, R2>) = Effect.succeed(true),
     priority?: StreamPriority,
+    prepareSnapshot?: (event: A) => Effect.Effect<Effect.Effect<void, E2, R2> | null, E2, R2>,
   ) {
     const batches = Effect.isEffect(canBatch) ? () => canBatch : canBatch;
     if (!enabled)
@@ -471,14 +479,20 @@ export const make = Effect.fn("ProviderCommitBatch.make")(function* (
               ? signal.event
               : undefined;
           if (snapshot !== undefined) {
-            const bytes = Buffer.byteLength(yield* encodeQueue(snapshot));
-            reply = yield* enqueue(
-              process(snapshot).pipe(Effect.as(false)),
-              stream,
-              snapshotEntity(snapshot),
-              bytes,
-              false,
-            );
+            const prepared =
+              prepareSnapshot === undefined ? process(snapshot) : yield* prepareSnapshot(snapshot);
+            if (prepared === null) {
+              reply = Effect.succeed(false);
+            } else {
+              const bytes = Buffer.byteLength(yield* encodeQueue(snapshot));
+              reply = yield* enqueue(
+                prepared.pipe(Effect.as(false)),
+                stream,
+                snapshotEntity(snapshot),
+                bytes,
+                false,
+              );
+            }
           } else {
             if (stream.unsettled > 0) stream.finishing = true;
             if (signal._tag === "End") reply = Effect.succeed(true);

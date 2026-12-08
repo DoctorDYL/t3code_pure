@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import { MessageId, ProviderDriverKind, ProviderTurnId, ThreadId } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -650,4 +651,79 @@ it.effect.each(["failure", "stop"] as const)(
         "still available",
       );
     }),
+);
+
+it.effect("does not force a separate commit for every consumer that ends", () =>
+  Effect.gen(function* () {
+    const pulled = yield* Deferred.make<void>();
+    let arrivals = 0;
+    const coordinator = yield* recordBatches();
+    for (let index = 0; index < 10; index++) {
+      yield* coordinator
+        .consume(
+          Stream.make(event(index)).pipe(
+            Stream.tap(() =>
+              ++arrivals === 10 ? Deferred.succeed(pulled, undefined) : Effect.void,
+            ),
+          ),
+          coordinator.process,
+          Effect.succeed(false),
+        )
+        .pipe(Effect.forkScoped({ startImmediately: true }));
+    }
+    yield* Deferred.await(pulled);
+    yield* TestClock.adjust(0);
+    yield* coordinator.barrier(Effect.void);
+    assert.deepEqual(
+      (yield* Queue.takeAll(coordinator.output)).map((batch) => batch.length),
+      [10],
+    );
+  }),
+);
+
+it.effect("settles calls made after the coordinator's scope closes", () =>
+  Effect.gen(function* () {
+    const coordinator = yield* ProviderCommitBatch.make((work) => work, true).pipe(Effect.scoped);
+    const exit = yield* coordinator
+      .barrier(Effect.die("must not execute after shutdown"))
+      .pipe(Effect.exit);
+    assert.isTrue(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause));
+  }),
+);
+
+it.effect("opens zero commit transactions for snapshots skipped by prepareSnapshot", () =>
+  Effect.gen(function* () {
+    let commits = 0;
+    const written: Array<string> = [];
+    const coordinator = yield* ProviderCommitBatch.make(
+      (work) =>
+        Effect.sync(() => {
+          commits++;
+        }).pipe(Effect.andThen(work)),
+      true,
+    );
+    const heldSnapshots = Array.from({ length: 100 }, (_, index) =>
+      snapshot("msg:held", `chunk-${index}`),
+    );
+    const finalSnapshot = snapshot("msg:held", "chunk-final");
+    yield* coordinator.consume(
+      Stream.fromIterable([...heldSnapshots, finalSnapshot]),
+      () => Effect.die("process must not run when prepareSnapshot is supplied for snapshots"),
+      Effect.succeed(false),
+      Effect.succeed(true),
+      undefined,
+      (raw) => {
+        if (raw.type === "message.updated" && raw.message.text !== "chunk-final") {
+          return Effect.succeed(null);
+        }
+        return Effect.succeed(
+          Effect.sync(() => {
+            if (raw.type === "message.updated") written.push(raw.message.text);
+          }),
+        );
+      },
+    );
+    assert.equal(commits, 1);
+    assert.deepEqual(written, ["chunk-final"]);
+  }),
 );

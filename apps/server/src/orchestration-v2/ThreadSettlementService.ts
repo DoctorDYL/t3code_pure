@@ -991,7 +991,28 @@ export const make = Effect.gen(function* () {
   )(function* () {
     const settingsChanges = yield* settingsService.subscribeChanges;
     const mergedPullRequests = yield* pullRequests.subscribeMerges;
-    const events = orchestrator.streamDomainEvents;
+    const events = Orchestrator.streamFilteredDomainEvents(orchestrator, {
+      eventTypes: [
+        "thread.settled",
+        "thread.archived",
+        "thread.deleted",
+        "thread.pull-request-link-updated",
+        "thread.pull-request-synced",
+        "thread.issue-synced",
+        "provider-session.detached",
+        "run.background-work-cancelled",
+        "subagent.updated",
+        "provider-thread.updated",
+        "turn-item.updated",
+        "provider-session.updated",
+        "run.updated",
+      ],
+      filter: (event) =>
+        event.type !== "turn-item.updated" ||
+        (event.payload.type === "command_execution" &&
+          !isOrchestrationV2WorkActive(event.payload.status)) ||
+        turnItemUpdateCanEndBackgroundWork(event.payload),
+    });
     const initialSettings = yield* settingsService.getSettings.pipe(Effect.orDie);
     let lastSettlementSettings = autoSettlementSettingsKey(initialSettings);
     // Settlements whose script had not started before the last stop.

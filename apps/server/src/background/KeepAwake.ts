@@ -28,7 +28,7 @@ const WINDOWS_HOLD_SCRIPT = `$t = Add-Type -Name Power -Namespace T3 -PassThru -
  * Each command writes a line to stdout once it holds its inhibitor, holds it until it exits, and
  * exits on its own if the server dies.
  */
-function inhibitorCommand(
+export function inhibitorCommand(
   platform: NodeJS.Platform,
   serverPid: number,
   isWsl: boolean,
@@ -170,15 +170,12 @@ export const layer = Layer.effectDiscard(
         Effect.map((afterSequence) =>
           Stream.concat(
             Stream.succeed(undefined),
-            events
-              .streamApplicationEvents({ afterSequence })
-              .pipe(
-                Stream.filter(
-                  (stored) =>
-                    "event" in stored &&
-                    (stored.event.type === "run.created" || stored.event.type === "run.updated"),
-                ),
-              ),
+            events.streamApplicationEvents({
+              afterSequence,
+              filter: (stored) =>
+                "event" in stored &&
+                (stored.event.type === "run.created" || stored.event.type === "run.updated"),
+            }),
           ),
         ),
       ),
@@ -207,7 +204,8 @@ export const layer = Layer.effectDiscard(
     const holdOnce = Effect.gen(function* () {
       const child = yield* spawner.spawn(
         ChildProcess.make(command.command, command.args, {
-          detached: false,
+          // Own process group on POSIX so releasing kills systemd-inhibit and its child tail together.
+          detached: platform !== "win32",
           shell: false,
           stdin: command.stdin,
           stdout: "pipe",

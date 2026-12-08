@@ -601,7 +601,30 @@ export const make = Effect.gen(function* () {
   const start: ThreadPullRequestServiceV2["Service"]["start"] = Effect.fn(
     "ThreadPullRequestServiceV2.start",
   )(function* () {
-    yield* forkParked(Stream.runForEach(orchestrator.streamDomainEvents, processEvent));
+    yield* forkParked(
+      Stream.runForEach(
+        Orchestrator.streamFilteredDomainEvents(orchestrator, {
+          eventTypes: [
+            "thread.created",
+            "thread.archived",
+            "thread.unarchived",
+            "thread.deleted",
+            "thread.metadata-updated",
+            "thread.pull-request-link-updated",
+            "thread.pull-request-synced",
+            "thread.issue-synced",
+            "thread.settled",
+            "thread.unsettled",
+            "checkpoint.captured",
+            "run.created",
+            "run.updated",
+            "message.updated",
+          ],
+          filter: (event) => event.type !== "message.updated" || event.payload?.streaming !== true,
+        }),
+        processEvent,
+      ),
+    );
     yield* forkParked(
       Queue.take(linkedThreadReorders).pipe(
         Effect.andThen(pullRequests.notifyLinkedThreadsChanged),
