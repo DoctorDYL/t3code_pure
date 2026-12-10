@@ -22,14 +22,18 @@ describe("MobileTelemetry", () => {
         for (const signal of ["traces", "logs", "metrics"] as ReadonlyArray<RelayMobileTelemetrySignal>) {
           const response = yield* Effect.promise(() =>
             app.handler(
-              new Request(`https://relay.example.com/v1/mobile/observe/projects/p1/v1/${signal}`, {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: "{}",
-              }),
+              new Request(
+                `https://relay.example.com/v1/mobile/observe/11111111-1111-4111-8111-111111111111/v1/${signal}`,
+                {
+                  method: "POST",
+                  headers: { "content-type": "application/json" },
+                  body: "{}",
+                },
+              ),
             ),
           );
           expect(response.status).toBe(404);
+          expect(yield* Effect.promise(() => response.json())).toEqual({ error: "disabled" });
         }
       } finally {
         yield* Effect.promise(() => app.dispose());

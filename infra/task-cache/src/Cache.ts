@@ -51,7 +51,6 @@ const make = Effect.gen(function* () {
     fetchMetadata,
     defaults,
     store,
-    readBody,
     Deadline,
     Observations,
   } = yield* Effect.promise(() => import("./protocol.ts"));
