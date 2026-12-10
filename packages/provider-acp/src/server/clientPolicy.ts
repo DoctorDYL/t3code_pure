@@ -358,7 +358,7 @@ export function acpPermissionDisposition(
 ): AcpPermissionDisposition {
   const command = extractAcpPermissionCommand(request);
   return acpOperationDisposition(runtimePolicy, {
-    kind: request.toolCall.kind,
+    kind: request.subject?.type === "command" ? "execute" : request.toolCall.kind,
     changedPaths: acpChangedPathsOfToolCall(request.toolCall),
     ...(command === undefined ? {} : { command }),
   });

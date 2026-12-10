@@ -16,7 +16,7 @@ import {
 } from "./clientPolicy.ts";
 
 function permissionRequest(
-  kind: NonNullable<EffectAcpSchema.RequestPermissionRequest["toolCall"]["kind"]>,
+  kind: EffectAcpSchema.RequestPermissionRequest["toolCall"]["kind"],
   locations?: ReadonlyArray<EffectAcpSchema.ToolCallLocation>,
   extra?: Partial<Omit<EffectAcpSchema.RequestPermissionRequest["toolCall"], "kind" | "locations">>,
 ): EffectAcpSchema.RequestPermissionRequest {
@@ -24,7 +24,7 @@ function permissionRequest(
     options: [],
     sessionId: "permission-session",
     toolCall: {
-      kind,
+      ...(kind === undefined ? {} : { kind }),
       ...(locations === undefined ? {} : { locations }),
       toolCallId: "permission-tool-call",
       ...extra,
@@ -118,6 +118,41 @@ describe("acpPermissionDisposition", () => {
       assert.equal(acpPermissionDisposition(autoAcceptEdits, permissionRequest(kind)), "ask");
     }
     assert.equal(acpPermissionDisposition(autoAcceptEdits, permissionRequest("read")), "allow");
+    for (const kind of [undefined, "edit", "read"] as const) {
+      const commandSubjectRequest: EffectAcpSchema.RequestPermissionRequest = {
+        ...permissionRequest(kind, [{ path: "src/a.ts" }]),
+        subject: { type: "command", command: "rm -rf /tmp/probe", cwd },
+      };
+      assert.equal(acpPermissionDisposition(autoAcceptEdits, commandSubjectRequest), "ask");
+      assert.equal(
+        acpPermissionDisposition({ runtimeMode: "approval-required", cwd }, commandSubjectRequest),
+        "ask",
+      );
+      assert.equal(
+        acpPermissionDisposition(
+          {
+            runtimeMode: "full-access",
+            cwd,
+            approvalPolicy: "never",
+            sandboxPolicy: { type: "workspaceWrite", writableRoots: [], networkAccess: false },
+          },
+          commandSubjectRequest,
+        ),
+        "deny",
+      );
+      assert.equal(
+        acpPermissionDisposition(
+          {
+            runtimeMode: "full-access",
+            cwd,
+            approvalPolicy: "never",
+            sandboxPolicy: { type: "readOnly" },
+          },
+          commandSubjectRequest,
+        ),
+        "deny",
+      );
+    }
     assert.equal(
       acpPermissionDisposition(
         { ...autoAcceptEdits, approvalPolicy: "on-request" },
