@@ -24852,5 +24852,8 @@
   "ca834f7ebabb9f37": [["label"], ": wykorzystano ", ["used"], "% na ", ["accounts"], " kontach"],
   "39b83a62239554fc": "Zresetuj kierunek pasków limitów użycia do domyślnego",
   "1d28859f957f9a4b": "Wykorzystano",
-  "4817dcff4ca87b3a": ["Do tej pory wykorzystano ", ["elapsed"], "%"]
+  "4817dcff4ca87b3a": ["Do tej pory wykorzystano ", ["elapsed"], "%"],
+  "3240113fceec3154": "Otwórz obok",
+  "d3b6f39d1735420a": "Zamknij podzielony wątek",
+  "294f2b414eb7253d": "Otwórz na pełnym ekranie"
 }
