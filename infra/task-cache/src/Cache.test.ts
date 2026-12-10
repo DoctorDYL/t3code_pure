@@ -68,7 +68,7 @@ it.effect("keeps artifacts private and limits CI reader credentials to reads", (
 it.effect("rejects anonymous and invalid Basic requests before admission", () =>
   Effect.gen(function* () {
     const cache = yield* Cache.Cache;
-    for (const operation of ["store", "telemetry", "fetch"]) {
+    for (const operation of ["store", "fetch"]) {
       for (const authorization of [undefined, `Basic ${btoa("attacker:invalid")}`]) {
         const response = yield* cache.handle(
           new Request(`https://cache.example/projects/t3code/${operation}`, {
@@ -80,6 +80,14 @@ it.effect("rejects anonymous and invalid Basic requests before admission", () =>
         expect(response.status).toBe(authorization ? 403 : 401);
       }
     }
+    const disabledTelemetry = yield* cache.handle(
+      new Request("https://cache.example/projects/t3code/telemetry", {
+        method: "POST",
+        headers: { authorization: `Basic ${btoa("attacker:invalid")}` },
+      }),
+      { waitUntil: () => {} },
+    );
+    expect(disabledTelemetry.status).toBe(404);
   }).pipe(
     Effect.provide(
       Cache.layer.pipe(

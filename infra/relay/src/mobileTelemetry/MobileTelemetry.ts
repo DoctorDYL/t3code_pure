@@ -261,6 +261,10 @@ const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(MobileTelemetry, make);
 
+export const layerDisabled = Layer.succeed(MobileTelemetry, {
+  handle: () => Effect.succeed(errorResponse(404, "disabled")),
+});
+
 /** Raw so the body is read once, capped. */
 export const layerApi = HttpApiBuilder.group(
   RelayApi,
