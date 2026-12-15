@@ -1,5 +1,6 @@
-// @effect-diagnostics nodeBuiltinImport:off - standalone bootstrap also runs before dependencies are installed.
-// @effect-diagnostics globalConsole:off globalFetch:off - interactive setup and endpoint verification.
+/* oxlint-disable t3code/no-global-process-runtime -- Standalone setup must run before workspace dependencies are installed. */
+// oxlint-disable effecttsgo/node-builtin-import -- standalone bootstrap also runs before dependencies are installed.
+// oxlint-disable effecttsgo/global-console, effecttsgo/global-fetch -- interactive setup and endpoint verification.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeOS from "node:os";
