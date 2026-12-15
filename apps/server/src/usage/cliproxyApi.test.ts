@@ -186,51 +186,54 @@ describe("CLIProxyAPI management API", () => {
         });
         const api = yield* test.api;
         const result = yield* api.readAccounts(config);
-        expect(result).toEqual([
-          {
-            id: "codex-plus.json",
-            driver: "codex",
-            email: "codex@example.com",
-            workspaceId: "account-a",
-            plan: "ChatGPT Plus Subscription",
-            usageLimits: {
-              checkedAt: "2026-10-09T12:00:00.000Z",
-              windows: [],
-              unavailable: { reason: "unsupported" },
+        expect(result).toEqual({
+          accounts: [
+            {
+              id: "codex-plus.json",
+              driver: "codex",
+              email: "codex@example.com",
+              workspaceId: "account-a",
+              plan: "ChatGPT Plus Subscription",
+              usageLimits: {
+                checkedAt: "2026-10-09T12:00:00.000Z",
+                windows: [],
+                unavailable: { reason: "unsupported" },
+              },
             },
-          },
-          {
-            id: "claude.json",
-            driver: "claudeAgent",
-            email: "claude@example.com",
-            plan: "Claude Subscription",
-            usageLimits: {
-              checkedAt: "2026-10-09T12:00:00.000Z",
-              windows: [],
-              unavailable: { reason: "unsupported" },
+            {
+              id: "claude.json",
+              driver: "claudeAgent",
+              email: "claude@example.com",
+              plan: "Claude Subscription",
+              usageLimits: {
+                checkedAt: "2026-10-09T12:00:00.000Z",
+                windows: [],
+                unavailable: { reason: "unsupported" },
+              },
             },
-          },
-          {
-            id: "xai.json",
-            driver: "grok",
-            email: "xai@example.com",
-            usageLimits: {
-              checkedAt: "2026-10-09T12:00:00.000Z",
-              windows: [],
-              unavailable: { reason: "unsupported" },
+            {
+              id: "xai.json",
+              driver: "grok",
+              email: "xai@example.com",
+              usageLimits: {
+                checkedAt: "2026-10-09T12:00:00.000Z",
+                windows: [],
+                unavailable: { reason: "unsupported" },
+              },
             },
-          },
-          {
-            id: "antigravity.json",
-            driver: "antigravity",
-            email: "ag@example.com",
-            usageLimits: {
-              checkedAt: "2026-10-09T12:00:00.000Z",
-              windows: [],
-              unavailable: { reason: "unsupported" },
+            {
+              id: "antigravity.json",
+              driver: "antigravity",
+              email: "ag@example.com",
+              usageLimits: {
+                checkedAt: "2026-10-09T12:00:00.000Z",
+                windows: [],
+                unavailable: { reason: "unsupported" },
+              },
             },
-          },
-        ]);
+          ],
+          unreadProviders: ["kiro"],
+        });
         expect(test.requests.some((request) => request.path.endsWith("/api-call"))).toBe(false);
       }),
   );
@@ -248,7 +251,11 @@ describe("CLIProxyAPI management API", () => {
       });
       const api = yield* test.api;
       const result = yield* api.readAccounts(config);
-      expect(result.map((account) => account.models)).toEqual([["gpt-5.6-sol"], undefined, []]);
+      expect(result.accounts.map((account) => account.models)).toEqual([
+        ["gpt-5.6-sol"],
+        undefined,
+        [],
+      ]);
     }),
   );
 
@@ -275,7 +282,7 @@ describe("CLIProxyAPI management API", () => {
       });
       const api = yield* test.api;
       const result = yield* api.readAccounts(config);
-      expect(result.map((account) => account.plan)).toEqual([
+      expect(result.accounts.map((account) => account.plan)).toEqual([
         "ChatGPT Free Subscription",
         "ChatGPT Go Subscription",
         "ChatGPT Free Subscription",
@@ -323,7 +330,10 @@ describe("CLIProxyAPI management API", () => {
     Effect.gen(function* () {
       const disabledTest = fixture({ accounts: [{ ...accounts[0]!, disabled: true }] });
       const disabledApi = yield* disabledTest.api;
-      expect(yield* disabledApi.readAccounts(config)).toEqual([]);
+      expect(yield* disabledApi.readAccounts(config)).toEqual({
+        accounts: [],
+        unreadProviders: [],
+      });
       expect((yield* Effect.flip(disabledApi.consume(config, "first.json", "credit"))).detail).toBe(
         "The Codex hub account is missing or disabled.",
       );

@@ -637,15 +637,6 @@ it.effect(
       const projectId = ProjectId.make("project:thread-management:wait-blocked");
       const threadId = ThreadId.make("thread:thread-management:wait-blocked");
 
-      yield* orchestrator.dispatchProject({
-        type: "project.create",
-        commandId: CommandId.make("wait-blocked:project"),
-        projectId,
-        title: "Wait Blocked Project",
-        workspaceRoot: "/tmp/wait-blocked",
-        defaultModelSelection: modelSelection,
-        scripts: [],
-      });
       yield* orchestrator.dispatch({
         type: "thread.create",
         commandId: CommandId.make("wait-blocked:thread"),

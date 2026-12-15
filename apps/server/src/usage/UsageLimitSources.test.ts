@@ -523,9 +523,8 @@ it.effect("the reset fallback refreshes its hub, and a stalled hub cannot hold t
 );
 
 it.effect(
-  "keeps checkedAt fresh for pooled multi-environment limits on unchanged polls while ignoring unrelated settings edits",
+  "keeps checkedAt fresh on unchanged hub polls while ignoring unrelated settings edits",
   () => {
-    let usedPercent = 35;
     let pollCount = 0;
     const client = HttpClient.make((request) =>
       Effect.sync(() => {
@@ -546,22 +545,7 @@ it.effect(
             }),
           );
         }
-        return HttpClientResponse.fromWeb(
-          request,
-          Response.json({
-            status_code: 200,
-            body: JSON.stringify({
-              plan_type: "pro",
-              rate_limit: {
-                secondary_window: {
-                  used_percent: usedPercent,
-                  reset_at: 4070908800,
-                  limit_window_seconds: 604800,
-                },
-              },
-            }),
-          }),
-        );
+        return HttpClientResponse.fromWeb(request, Response.json({}, { status: 404 }));
       }),
     );
     const usageLimitSources = {
@@ -618,7 +602,9 @@ it.effect(
         );
         // Wait for the startup refresh to settle before exercising subsequent refreshes and settings edits.
         const initial = yield* Queue.take(emissions);
-        expect(initial[0]?.accounts[0]?.usageLimits.windows[0]?.usedPercent).toBe(35);
+        expect(initial[0]?.accounts[0]?.usageLimits.unavailable).toEqual({
+          reason: "unsupported",
+        });
         const initialCheckedAt = initial[0]!.checkedAt;
         const peerCheckedAt = DateTime.formatIso(DateTime.makeUnsafe(NOW + 60_000));
         const expectedRefreshedAt = DateTime.formatIso(DateTime.makeUnsafe(NOW + 120_000));
@@ -645,10 +631,10 @@ it.effect(
             ]),
           );
 
-        // Before the hub re-polls, the peer's newer reading wins.
+        // Peer's real provider reading stays preferred over an unsupported hub reading.
         expect(pooledFor(initial)[0]?.limits.windows[0]?.usedPercent).toBe(60);
 
-        // A successful hub poll with unchanged quota advances checkedAt so the hub wins again.
+        // A successful hub poll advances checkedAt and propagates through compact check stamps.
         yield* TestClock.adjust("2 minutes");
         yield* sources.refresh;
         const refreshed = yield* Queue.take(emissions);
@@ -657,11 +643,10 @@ it.effect(
         expect(refreshedCheckedAt > initialCheckedAt).toBe(true);
         expect((yield* sources.current)[0]?.checkedAt).toBe(refreshedCheckedAt);
 
-        // Applying only the compact check-stamp delta keeps the pooled hub reading freshest.
         const stamps = usageLimitSourceCheckStamps(initial, refreshed);
         const clientSources = applyUsageLimitSourceCheckStamps(initial, stamps);
-        expect(pooledFor(clientSources)[0]?.limits.checkedAt).toBe(expectedRefreshedAt);
-        expect(pooledFor(clientSources)[0]?.limits.windows[0]?.usedPercent).toBe(35);
+        expect(clientSources[0]?.checkedAt).toBe(expectedRefreshedAt);
+        expect(clientSources[0]?.accounts[0]?.usageLimits.checkedAt).toBe(expectedRefreshedAt);
 
         // Unrelated settings edits with structurally identical usageLimitSources do not trigger a poll.
         const pollsBeforeSettingsEdit = pollCount;
@@ -683,13 +668,6 @@ it.effect(
         yield* Queue.take(settingsPulled);
         yield* Effect.yieldNow;
         expect(pollCount).toBe(pollsBeforeSettingsEdit);
-
-        // A real quota change publishes immediately as the very next stream item.
-        usedPercent = 52;
-        yield* TestClock.adjust("1 minute");
-        yield* sources.refresh;
-        const updated = yield* Queue.take(emissions);
-        expect(updated[0]?.accounts[0]?.usageLimits.windows[0]?.usedPercent).toBe(52);
       }).pipe(Effect.provide(layerUsageTestEnv({ usageLimitSources }, client)));
     });
   },

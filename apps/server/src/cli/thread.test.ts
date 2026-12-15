@@ -907,23 +907,6 @@ it.effect("thread wait --until blocked --json succeeds when the thread blocks on
       }),
     });
     const calls: Array<{ readonly tool: string; readonly args: Record<string, unknown> }> = [];
-    using _session = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(
-      Effect.succeed({
-        call: (tool, args) => {
-          calls.push({ tool, args });
-          return Effect.succeed({
-            structuredContent: {
-              threadId,
-              runId,
-              status: "waiting",
-              timedOut: false,
-              blocked: true,
-            },
-          });
-        },
-      }),
-    );
-
     const run = Command.runWith(threadCommand, { version: "0.0.0-test" });
     yield* run([
       "wait",
@@ -935,7 +918,20 @@ it.effect("thread wait --until blocked --json succeeds when the thread blocks on
       "--json",
       "--base-dir",
       baseDir,
-    ]);
+    ]).pipe(
+      provideToolSession((tool, args) => {
+        calls.push({ tool, args });
+        return Effect.succeed({
+          structuredContent: {
+            threadId,
+            runId,
+            status: "waiting",
+            timedOut: false,
+            blocked: true,
+          },
+        });
+      }),
+    );
 
     const lines = yield* TestConsole.logLines;
     assert.strictEqual(lines.length, 1);
